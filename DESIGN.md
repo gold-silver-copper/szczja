@@ -1,0 +1,88 @@
+# Design
+
+Why szczja is built as it is, what it was compared with, and what is not known yet.
+References read: Rig `be8f9036`, szcz `73a45a0`.
+
+## The comparison
+
+Three kernels were traced by hand through the same difficult cases, taken from Rig's kernel laws,
+its restart tests, its recorded calls and szcz. Nothing was benchmarked.
+
+- **A, stages.** Rig's kernel: effects are entities that move through seven stages until nothing moves.
+- **B, a loop.** szcz: one async loop over a transcript that is saved as it grows.
+- **C, a journal.** Facts folded by a pure reducer. A thin shell runs effects and writes them down.
+
+| Case | A | B | C |
+| --- | --- | --- | --- |
+| Crash after a write began, before its result | A mark beside the conversation, reconciled at restart. With a database the mark may not have arrived yet | Lost: the call reads as "interrupted before it finished", also if it ran | `effect.started` is awaited before the tool runs |
+| Two calls of one reply with the same id | Solved by a position beside the id | Both take the first result | A result belongs to `(reply, place)`. The id is only sent back |
+| Stop while a tool ignores it | Solved, with a frozen outcome and a drain | The loop waits for the tool | The effect settles now. What the tool does later has nowhere to go |
+| An approval that waits across a restart | Solved by holds a plugin arms again | No gates | Not begun, so not in the journal: it did not run, and is asked again |
+| A person speaks over a reply that has all arrived | In a separate voice machine | No voice | Made, arrived and heard are three facts |
+| Interface replaced during a call | Not a case for a terminal | The page is replaced, so the call would end | The runtime owns the call, the interface owns a port |
+| A plugin throws | Closes the stage for the pass | Not applicable | Closes the way for that effect |
+| Changing the order of work | Any system in any stage | Edit the loop | Only prepare, gate and review |
+
+C was chosen. It loses to A in the last row, and in letting a message leave running calls behind.
+In return there is one path to reason about, and restart is the same code as running.
+
+What would change this: a plugin that is needed and cannot be written with prepare, gate and review.
+
+## Decisions
+
+1. **A credential belongs to a transport, not to a provider.** Providers are given `fetch` and
+   `socket`. No code that can be edited is in a scope that holds a key.
+2. **Three shapes of operation:** unary, stream, duplex. A new unary one, such as rerank or video, is
+   a function and changes nothing else.
+3. **Deltas are for showing.** Calls count only in the finished message, and a stream without its end
+   is an error.
+4. **Voice is a pure machine and a wire that only translates.** A simulated call is a fake server
+   behind the real wire, so it tests the decoder too.
+5. **A call's tools run once its reply ended in order.** Until then the person may take it back.
+6. **The mutable interface runs in a frame of opaque origin** with a policy that connects to nothing.
+   szcz runs it beside its keys and says so. Here the rehearsal guards against accidents and the
+   frame contains, and the two do not depend on each other.
+7. **Approvals and versions are drawn by the host page.** An interface that could draw them could
+   also answer them.
+8. **A new interface starts beside the old one.** Nothing has to be rolled back if it fails.
+9. **No dependency and no build.** Interface files import each other as `app/<file>` through an import
+   map, because a relative import has no base in a blob.
+
+## Kept from Rig and szcz
+
+The laws in `src/laws.js` are Rig's, in fewer words: a write runs once, results go in call order, a
+turn ends once, no message is lost or doubled, nothing runs after a restart by itself, a cut is
+honest, nothing heard to its end is cut, a tool answer goes once. From szcz: rehearse a conversation
+before a version goes live, remember a test that never finished, one exact edit at a time.
+
+Left out: steering that leaves running calls behind, compaction, forks, telemetry, provider
+catalogues, background work, footprints finer than read or write.
+
+## What real calls taught
+
+- Transcripts of the person arrive after the answer to them, so the journal first had a call in the
+  wrong order. The fake server now sends them late.
+- A reply can be cut before any of it is heard. It is not in what a model reads later.
+- An account need not have the model a tape was recorded with, and a refusal for that looks like any
+  other. A test of a refusal has to read the reason.
+
+## What a reviewer found
+
+An independent reading, before and after the first green run, found thirteen defects that no test
+noticed, and one test that could not fail. The worst: `frame.html` trusted whoever embedded it, so
+another website could have run code in the application's own origin. It now refuses to start unless it
+is sandboxed, and the companion says so in a header. Each defect that can be tested has a test.
+
+## Known gaps
+
+- **A frozen interface can freeze the host** in a browser that runs both on one thread, and with it
+  the call. The runtime would have to move to a worker; its port already allows that. It has not been done.
+- **The frame's network is closed to fetch, sockets, navigation and pictures, but perhaps not to WebRTC.** The
+  constructor is removed and the policy blocks it where a browser knows how, yet an empty frame inside the
+  frame may bring it back. A hostile interface could send out what it is shown. It is shown no key.
+- An interface can speak in the user's name. It can send what the user did not type.
+- Tools and plugins run in the runtime's realm. Grants keep honest code honest and contain nothing.
+- One client of one Realtime dialect. No WebRTC, no Gemini Live, no GPT Live.
+- Speech is returned whole, not streamed. Tool arguments are not checked against their schema.
+- A long history is sent whole: there is no compaction.
+- Sound in the browser was run with fake devices only, and not in WebKit.

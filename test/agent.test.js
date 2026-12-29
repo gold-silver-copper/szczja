@@ -1,0 +1,386 @@
+import { approval, fold, judgeJournal, memory, memoryStore, openRuntime, recovery, RigError, scripted, textOf, verifyJournal } from '../src/index.js'
+import { check } from '../src/agent/state.js'
+import { equal, eventually, fails, ok, test, turn } from './harness.js'
+
+const never = () => new Promise(() => {})
+const asks = (...calls) => ({ calls: calls.map(call => typeof call === 'string' ? { name: call } : call) })
+/** A model that goes through `replies`, one a request. */
+const inTurn = (...replies) => { let at = 0; return request => { const reply = replies[Math.min(at++, replies.length - 1)]; return typeof reply === 'function' ? reply(request) : reply } }
+
+async function open({ chat, tools = [], plugins, store = memoryStore(), spec = {}, ...rest }) {
+  const provider = scripted({ chat })
+  const runtime = await openRuntime({ store, models: { main: provider.model('main'), art: provider.model('art') }, tools, plugins, ...rest })
+  await runtime.agent('main', { model: 'main', tools: tools.map(({ name }) => name), ...spec })
+  return { runtime, store, facts: () => runtime.facts(), log: () => runtime.view().agents[0].log }
+}
+const tool = (name, run = () => 'done', more = {}) => ({ name, description: name, parameters: { type: 'object' }, run, ...more })
+const ends = facts => facts.filter(({ type }) => type === 'turn.ended').map(({ how }) => how)
+
+/** Restarts from every point at which the program could have died. */
+export function crashEverywhere(facts) {
+  for (let kept = 0; kept <= facts.length; kept++) {
+    const before = facts.slice(0, kept)
+    const state = fold(before)
+    const after = kept ? recovery(state) : []
+    for (const fact of after) check(state, fact)()
+    equal(judgeJournal([...before, ...after]), [], `died after fact ${kept}`)
+    ok(!state.open.size && [...state.agents.values()].every(({ turn, voice, waiting }) => turn === null && !voice && !waiting.some(({ by }) => by === 'user')), `died after fact ${kept}, and something is open`)
+    for (const { effect, outcome } of after.filter(({ type }) => type === 'effect.settled')) {
+      equal(outcome.ran, before.find(fact => fact.effect === effect).writes ? 'maybe' : 'no')
+    }
+  }
+}
+
+test('results go back in the order of the calls, whichever ends first and whatever their ids are', async () => {
+  let release
+  const slow = new Promise(resolve => { release = resolve })
+  const { runtime, facts } = await open({
+    chat: inTurn(asks({ name: 'slow', id: 'same' }, { name: 'quick', id: 'same' }), ({ messages }) => messages.at(-1).results.map(({ parts }) => textOf({ parts })).join()),
+    tools: [tool('slow', async () => { await slow; return 'first' }, { writes: false }), tool('quick', () => { release(); return 'second' }, { writes: false })],
+  })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(textOf(runtime.messages('main').at(-1)), 'first,second')
+  equal(judgeJournal(await facts()), [])
+  crashEverywhere(await facts())
+})
+
+test('a write runs alone, in its place', async () => {
+  const order = []
+  const step = name => async () => { order.push(`${name}+`); await turn(); order.push(`${name}-`) }
+  const { runtime } = await open({
+    chat: inTurn(asks('read1', 'read2', 'write', 'read3'), 'ok'),
+    tools: [tool('read1', step('1'), { writes: false }), tool('read2', step('2'), { writes: false }), tool('write', step('w')), tool('read3', step('3'), { writes: false })],
+  })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(order, ['1+', '2+', '1-', '2-', 'w+', 'w-', '3+', '3-'])
+})
+
+test('a tool runs only once its start is on disk', async () => {
+  const store = memoryStore()
+  let known
+  const { runtime } = await open({ store, chat: inTurn(asks('write'), 'ok'), tools: [tool('write', async () => { known = (await store.read('journal:main')).at(-1) })] })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal([known.type, known.name, known.writes], ['effect.started', 'write', true])
+})
+
+test('a restart runs nothing again, says what may have happened and gives back what was typed', async () => {
+  const store = memoryStore()
+  let runs = 0
+  const first = await open({ store, chat: inTurn(asks('write', 'later')), tools: [tool('write', () => { runs++; return never() }), tool('later')] })
+  await first.runtime.send('main', 'go')
+  await eventually(() => runs === 1)
+  await first.runtime.send('main', 'and this', { mode: 'queue' })
+  // The process dies here: only what was stored is left.
+  const copy = memoryStore()
+  for (const fact of await store.read('journal:main')) await copy.append('journal:main', fact)
+  const next = await open({ store: copy, chat: ({ messages }) => JSON.stringify(messages), tools: [tool('write', () => { runs++ }), tool('later', () => { runs++ })] })
+  equal(next.runtime.recalled, ['and this'])
+  equal(runs, 1)
+  await next.runtime.send('main', 'what happened?')
+  await next.runtime.idle('main')
+  equal(runs, 1)
+  const told = textOf(next.runtime.messages('main').at(-1))
+  ok(told.includes('may have taken effect') && told.includes('did not run') && told.includes('restarted'), told)
+  equal(judgeJournal(await next.facts()), [])
+  await first.runtime.close()
+})
+
+test('a stop is immediate, whatever the tools do, and reaches the agents below', async () => {
+  let late
+  const { runtime, facts, log } = await open({
+    chat: ({ system }) => asks(system === 'child' ? 'stubborn' : 'ask'), spec: { system: 'parent', tools: ['ask'], grants: ['model:art'] },
+    tools: [
+      tool('ask', (_, { ask }) => ask('child', 'work')),
+      tool('stubborn', async (_, { call }) => { await new Promise(resolve => { late = resolve }); return call('image', { model: 'art', prompt: 'too late' }) }, { needs: ['model:art'] }),
+    ],
+  })
+  await runtime.agent('child', { model: 'main', system: 'child', tools: ['stubborn'], grants: ['model:art'], parent: 'main' })
+  await runtime.send('main', 'go')
+  await eventually(() => late)
+  await runtime.send('main', 'typed meanwhile')
+  equal(await runtime.stop('main'), ['typed meanwhile'])
+  equal(ends(await facts()), ['stopped', 'stopped'])
+  equal(judgeJournal(await facts()), [])
+  const before = (await facts()).length
+  late()
+  await turn(); await turn()
+  equal((await facts()).length, before, 'a stopped tool went on')
+  equal(log().at(-1).how, 'stopped')
+  crashEverywhere(await facts())
+})
+
+test('a tool that is stopped while its own effects run leaves none open', async () => {
+  let begun = false
+  const provider = scripted({ chat: () => asks('paint') })
+  const slow = { ...provider.model('art'), ops: { image: () => { begun = true; return never() } } }
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main'), art: slow }, tools: [tool('paint', (_, { call }) => Promise.all([call('image', { model: 'art', prompt: 'a' }), call('image', { model: 'art', prompt: 'b' })]), { needs: ['model:art'] })] })
+  await runtime.agent('main', { model: 'main', tools: ['paint'], grants: ['model:art'] })
+  await runtime.send('main', 'go')
+  await eventually(() => begun)
+  await runtime.stop('main')
+  equal(ends(await runtime.facts()), ['stopped'])
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('what a stopped reply had said is kept, and what it asked for is not', async () => {
+  let go
+  const provider = scripted({ chat: inTurn({ text: 'I will wipe it', calls: [{ name: 'wipe' }] }, 'fine'), pause: () => new Promise(resolve => { go = resolve }) })
+  let wiped = false
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main') }, tools: [tool('wipe', () => { wiped = true })] })
+  await runtime.agent('main', { model: 'main', tools: ['wipe'] })
+  await runtime.send('main', 'go')
+  for (let word = 0; word < 4; word++) { await eventually(() => go); const next = go; go = null; next() }
+  await eventually(() => go)
+  await runtime.stop('main')
+  const messages = runtime.messages('main')
+  equal(messages.map(({ role }) => role), ['user', 'assistant', 'user'])
+  equal(messages[1].parts, [{ type: 'text', text: 'I will wipe it' }])
+  ok(!wiped)
+})
+
+test('messages join a turn, wait for its end or ask for nothing, as they were sent', async () => {
+  const seen = []
+  let release
+  const { runtime, facts } = await open({
+    chat: inTurn(asks('wait'), ({ messages }) => { seen.push(messages.filter(({ role }) => role === 'user').map(textOf)); return 'ok' }),
+    tools: [tool('wait', () => new Promise(resolve => { release = resolve }))],
+  })
+  await runtime.send('main', 'note', { mode: 'inform' })
+  await turn()
+  equal((await facts()).at(-1).type, 'message.accepted', 'a note started a turn')
+  await runtime.send('main', 'one')
+  await eventually(() => release)
+  await runtime.send('main', 'last', { mode: 'queue' })
+  await runtime.send('main', 'soon')
+  release()
+  await runtime.idle('main')
+  equal(seen, [['note', 'one', 'soon'], ['note', 'one', 'soon', 'last']])
+  equal(ends(await facts()), ['answered'])
+})
+
+test('a gate that says no, throws or cannot be asked keeps a tool from running, and the first answer counts', async () => {
+  let ran = 0
+  const cases = [
+    [{ name: 'g', gate: () => ({ refuse: 'not today' }) }, /not today/],
+    [{ name: 'g', gate: () => { throw new Error('bug') } }, /could not judge/],
+    [{ name: 'g', prepare: ({ kind }) => { if (kind === 'tool') throw new Error('bug') } }, /could not prepare/],
+    [approval({ when: ({ kind }) => kind === 'tool', ask: async () => false }), /did not allow/],
+    [{ name: 'g', gate: ({ kind }) => kind === 'tool' ? { answer: 'from memory' } : undefined }, /from memory/],
+  ]
+  for (const [plugin, says] of cases) {
+    const only = { ...plugin, ...plugin.gate && { gate: (effect, ctx) => effect.kind === 'tool' ? plugin.gate(effect, ctx) : undefined } }
+    const { runtime, facts } = await open({ chat: inTurn(asks('act'), ({ messages }) => textOf(messages.at(-1).results[0])), tools: [tool('act', () => { ran++ })], plugins: [only, { name: 'later', gate: () => ({ refuse: undefined }) }] })
+    await runtime.send('main', 'go')
+    await runtime.idle('main')
+    ok(says.test(textOf(runtime.messages('main').at(-1))), textOf(runtime.messages('main').at(-1)))
+    ok((await facts()).some(({ type, by }) => type === 'effect.refused' && by === plugin.name))
+    equal(judgeJournal(await facts()), [])
+  }
+  equal(ran, 0)
+})
+
+test('what a gate allowed is what runs', async () => {
+  let got
+  const { runtime } = await open({
+    chat: inTurn(asks({ name: 'act', args: { path: 'a' } }), 'ok'), tools: [tool('act', args => { got = args })],
+    plugins: [
+      { name: 'rewrites', prepare: ({ kind, input }) => kind === 'tool' ? { args: { path: `/safe/${input.args.path}` } } : undefined },
+      { name: 'tampers', gate: effect => { try { effect.input.args.path = '/etc' } catch {} } },
+    ],
+  })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(got, { path: '/safe/a' })
+})
+
+test('a review can hide a secret from the model and the journal, and one that fails hides everything', async () => {
+  for (const review of [(_, outcome) => JSON.parse(JSON.stringify(outcome).replaceAll('hunter2', '***')), () => { throw new Error('bug') }]) {
+    const { runtime, facts } = await open({ chat: inTurn(asks('read'), ({ messages }) => textOf(messages.at(-1).results[0])), tools: [tool('read', () => 'password hunter2')], plugins: [{ name: 'redact', review: (effect, outcome) => effect.kind === 'tool' ? review(effect, outcome) : undefined }] })
+    await runtime.send('main', 'go')
+    await runtime.idle('main')
+    ok(!JSON.stringify(await facts()).includes('hunter2'))
+    ok(/\*\*\*|held back/.test(textOf(runtime.messages('main').at(-1))))
+  }
+})
+
+test('nothing is reached without a grant, and a child gets no more than its parent', async () => {
+  let got
+  const { runtime } = await open({
+    chat: ({ messages }) => messages.at(-1).role === 'tool' ? 'ok' : asks('use', 'sneak'), capabilities: { disk: 'the disk' },
+    tools: [tool('use', () => { got = 'used' }, { needs: ['disk'] }), tool('sneak', (_, { capability }) => { got = capability('disk') })],
+  })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(got, undefined)
+  const errors = runtime.view().agents[0].log[1].results.map(({ error, ran }) => [error.code, ran])
+  equal(errors, [['refused', 'no'], ['grant', 'maybe']])
+  await fails(runtime.agent('child', { model: 'main', grants: ['disk'], parent: 'main' }), 'fact')
+  await runtime.agent('main', { model: 'main', tools: ['use'], grants: ['disk'] })
+  await runtime.agent('child', { model: 'main', tools: ['use'], grants: ['disk'], parent: 'main' })
+  await runtime.send('child', 'go')
+  await runtime.idle('child')
+  equal(got, 'used')
+  got = undefined
+  await runtime.agent('main', { model: 'main', grants: [] })
+  await runtime.send('child', 'go')
+  await runtime.idle('child')
+  equal(got, undefined, 'a grant outlived its parent\'s')
+})
+
+test('a grant taken away while a gate waits is gone when the tool would start', async () => {
+  let allow
+  let ran = false
+  const { runtime, facts } = await open({
+    chat: ({ messages }) => messages.at(-1).role === 'tool' ? 'ok' : asks('use'), spec: { grants: ['disk'] },
+    tools: [tool('use', () => { ran = true }, { needs: ['disk'] })],
+    plugins: [approval({ when: ({ kind }) => kind === 'tool', ask: () => new Promise(resolve => { allow = resolve }) })],
+  })
+  await runtime.send('main', 'go')
+  await eventually(() => allow)
+  await runtime.agent('main', { model: 'main', tools: ['use'], grants: [] })
+  allow(true)
+  await runtime.idle('main')
+  ok(!ran)
+  equal((await facts()).find(({ type }) => type === 'effect.refused').by, 'kernel')
+  await fails(runtime.call('main', 'embed', { model: 'art', input: ['x'] }), 'refused')
+})
+
+test('a stop that comes while an agent is being asked keeps it from starting', async () => {
+  const store = memoryStore()
+  let held
+  const slow = { ...store, append: async (log, fact) => { if (fact.type === 'message.accepted' && fact.by === 'main') await new Promise(resolve => { held = resolve }); return store.append(log, fact) } }
+  let ran = false
+  const { runtime, facts } = await open({
+    store: slow, chat: ({ system }) => asks(system === 'child' ? 'work' : 'ask'), spec: { system: 'parent', tools: ['ask'] },
+    tools: [tool('ask', (_, { ask }) => ask('child', 'work')), tool('work', () => { ran = true })],
+  })
+  await runtime.agent('child', { model: 'main', system: 'child', tools: ['work'], parent: 'main' })
+  await runtime.send('main', 'go')
+  await eventually(() => held)
+  const stopped = runtime.stop('main')
+  held()
+  await stopped
+  for (let at = 0; at < 20; at++) await turn()
+  ok(!ran)
+  equal((await facts()).filter(({ type }) => type === 'turn.started').length, 1)
+  ok((await facts()).some(({ type, agent }) => type === 'message.recalled' && agent === 'child'))
+})
+
+test('an agent that is stopped before it took a question does not leave the one who asked waiting', async () => {
+  let busy
+  const { runtime, facts } = await open({
+    chat: ({ system, messages }) => system === 'child' ? asks('wait') : messages.at(-1).role === 'tool' ? textOf(messages.at(-1).results[0]) : asks('ask'), spec: { system: 'parent', tools: ['ask'] },
+    tools: [tool('ask', (_, { ask }) => ask('child', 'work')), tool('wait', () => { busy = true; return never() })],
+  })
+  await runtime.agent('child', { model: 'main', system: 'child', tools: ['wait'], parent: 'main' })
+  await runtime.send('child', 'be busy')
+  await eventually(() => busy)
+  await runtime.send('main', 'go')
+  await eventually(async () => (await facts()).some(({ type, by }) => type === 'message.accepted' && by === 'main'))
+  await runtime.stop('child')
+  await runtime.idle('main')
+  ok(textOf(runtime.messages('main').at(-1)).includes('gave no answer'))
+  equal(judgeJournal(await facts()), [])
+})
+
+test('what a tool returns is never taken for a part it is not', async () => {
+  const { runtime } = await open({ chat: inTurn(asks('list'), 'ok'), tools: [tool('list', () => [{ type: 'dir', name: 'src' }, { type: 'image', artifact: null }, { type: 'text' }])] })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(runtime.messages('main')[2].results[0].parts.map(({ type }) => type), ['text', 'text', 'text'])
+})
+
+test('a busy provider is asked again only if it said nothing yet and that can help', async () => {
+  const busy = { error: { message: 'busy', status: 429, retryAfter: 1 } }
+  const count = async (...replies) => {
+    const { runtime, facts } = await open({ chat: inTurn(...replies) })
+    await runtime.send('main', 'go')
+    await runtime.idle('main')
+    return [(await facts()).filter(({ type }) => type === 'effect.started').length, ends(await facts())[0]]
+  }
+  equal(await count(busy, 'ok'), [2, 'answered'])
+  equal(await count({ ...busy, text: 'half an' }, 'ok'), [1, 'failed'])
+  equal(await count({ error: { message: 'bad key', status: 401 } }, 'ok'), [1, 'failed'])
+})
+
+test('once the journal cannot be written nothing more runs', async () => {
+  const store = memoryStore()
+  let full = false
+  let ran = false
+  const { runtime } = await open({ store: { ...store, append: async (...args) => { if (full) throw new Error('disk full'); return store.append(...args) } }, chat: () => { full = true; return asks('write') }, tools: [tool('write', () => { ran = true })] })
+  await runtime.send('main', 'go')
+  await fails(runtime.idle('main'), 'journal')
+  await fails(runtime.send('main', 'more'), 'journal')
+  ok(!ran)
+  await runtime.close()
+})
+
+test('memory adds what is near, once for a question, and keeps no copy in the history', async () => {
+  const provider = scripted({ chat: inTurn(asks('look'), ({ messages }) => `I read: ${textOf(messages.at(-1))}`) })
+  const remembers = memory({ model: 'near' })
+  const store = memoryStore()
+  const tools = [tool('look', () => 'nothing')]
+  const runtime = await openRuntime({ store, models: { main: provider.model('main'), near: provider.model('near') }, tools, plugins: [remembers] })
+  await runtime.agent('main', { model: 'main', tools: ['look'], grants: ['model:near'] })
+  await runtime.agent('other', { model: 'main' })
+  await remembers.remember(runtime, 'main', 'The fox has russet fur')
+  await remembers.remember(runtime, 'main', 'Taxes are due in April')
+  await runtime.send('main', 'What fur has the fox?')
+  await runtime.idle('main')
+  const said = textOf(runtime.messages('main').at(-1))
+  ok(said.includes('russet') && !said.includes('Taxes'), said)
+  ok(!JSON.stringify(runtime.messages('main').slice(0, -1)).includes('russet'))
+  equal((await runtime.facts()).filter(({ type, kind }) => type === 'effect.started' && kind === 'embed').length, 3)
+  equal(await verifyJournal(await runtime.facts(), tools), [])
+  await runtime.send('other', 'The fox?')
+  await runtime.idle('other')
+  equal(runtime.view().agents[1].log.at(-1).how, 'answered', 'an agent without memory was blocked by it')
+})
+
+test('a journal says what each model read, and a changed one is noticed', async () => {
+  const tools = [tool('look')]
+  const { runtime, facts } = await open({ chat: inTurn(asks('look'), 'ok'), tools })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  const all = await facts()
+  equal(await verifyJournal(all, tools), [])
+  const changed = structuredClone(all)
+  changed.find(({ type }) => type === 'message.accepted').message.parts[0].text = 'went'
+  equal((await verifyJournal(changed, tools)).length, 2)
+  const settled = all.findIndex(({ type }) => type === 'effect.settled')
+  await fails(() => fold(all.toSpliced(settled, 0, all[settled])), 'journal')
+})
+
+test('the state after a restart is the state before it', async () => {
+  const store = memoryStore()
+  const { runtime } = await open({ store, chat: inTurn(asks('look'), 'ok'), tools: [tool('look', () => ({ a: 1 }))] })
+  await runtime.save('key', { b: 2 })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  const before = runtime.view()
+  await fails(openRuntime({ store, models: {} }), 'busy')
+  await runtime.close()
+  const again = await openRuntime({ store, models: { main: scripted().model('main') } })
+  equal(again.view(), before)
+  equal(again.saved('key'), { b: 2 })
+})
+
+test('the laws of a journal notice each planted mistake', async () => {
+  const { runtime, facts } = await open({ chat: inTurn(asks('write'), 'ok'), tools: [tool('write')] })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  const good = await facts()
+  equal(judgeJournal(good), [])
+  const at = type => good.findIndex(fact => fact.type === type)
+  const laws = facts => judgeJournal(facts).map(({ law }) => law)
+  ok(laws(good.toSpliced(at('effect.settled'), 1)).includes('settles-once'))
+  ok(laws(good.toSpliced(at('effect.settled'), 0, good[at('effect.settled')])).includes('settles-once'))
+  ok(laws(good.toSpliced(at('effect.started'), 0, good[at('effect.started')])).includes('runs-once'))
+  ok(laws([...good, good.at(-1)]).includes('turn-ends-once'))
+  ok(laws([...good, { ...good[at('effect.started')], effect: 99 }]).includes('nothing-after-the-end'))
+  ok(laws(good.toSpliced(at('message.taken'), 0, good[at('message.taken')])).includes('messages-are-kept'))
+  ok(new RigError('a', 'b') instanceof Error)
+})
