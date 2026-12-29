@@ -1,6 +1,8 @@
 // The parts between a page and its worker that need neither.
 import { PortPlayer } from '../src/host/browser-audio.js'
 import { connect } from '../src/host/rpc.js'
+import { workerTool } from '../src/host/worker-tool.js'
+import { judgeJournal, memoryStore, openRuntime, scripted, textOf } from '../src/index.js'
 import { equal, eventually, fails, ok, test, turn } from './harness.js'
 
 test('two sides call each other, and only what the other offers', async () => {
@@ -23,6 +25,31 @@ test('two sides call each other, and only what the other offers', async () => {
   await eventually(() => stopped === 'enough')
   port1.close()
   port2.close()
+})
+
+test('a tool in a worker of its own answers, fails, and is ended when it never stops', async () => {
+  const what = { module: new URL('./fixtures/worker-tool.js', import.meta.url), description: 'x', parameters: {} }
+  const provider = scripted({ chat({ messages }) {
+    const last = messages.at(-1)
+    if (last.role === 'tool') return textOf(last.results[0])
+    const [name, what] = textOf(last).split(' ')
+    return { calls: [{ name, args: { what, text: 'hello' } }] }
+  } })
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main') }, tools: [workerTool({ ...what, name: 'work' }), workerTool({ ...what, name: 'short', ms: 500 })] })
+  for (const name of ['a', 'b']) await runtime.agent(name, { model: 'main', tools: ['work', 'short'] })
+  const said = async (agent, text) => { await runtime.send(agent, text); await runtime.idle(agent); return textOf(runtime.messages(agent).at(-1)) }
+  equal(await said('a', 'work well'), 'helloand more')
+  ok((await said('a', 'work throw')).startsWith('it went wrong'))
+  ok(/clone/i.test(await said('a', 'work odd')))
+  const late = said('a', 'short loop')
+  equal(await said('b', 'work well'), 'helloand more', 'the other agent had to wait')
+  ok((await late).startsWith('short took longer than 500 ms and was ended'))
+  await runtime.send('a', 'work loop')
+  await eventually(() => runtime.view().agents[0].open.some(({ kind }) => kind === 'tool'))
+  await runtime.stop('a')
+  equal(await said('b', 'work well'), 'helloand more')
+  await runtime.close()
+  equal(judgeJournal(await runtime.facts()), [])
 })
 
 test('a player on another thread believes the device about the time, and only for a moment without it', async () => {

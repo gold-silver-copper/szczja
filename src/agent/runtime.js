@@ -388,17 +388,26 @@ export async function openRuntime({
     const over = () => { calls.delete(agent); roots.delete(root) }
     calls.set(agent, end)
     roots.add(root)
+    const model = modelOf(spec.voice)
+    const either = AbortSignal.any([end.signal, ...signal ? [signal] : []])
+    let n
     try {
-      const session = await call(modelOf(spec.voice), 'voice', {
+      // Written down before anyone is called, as with everything that reaches out.
+      [{ n }] = await emit(() => {
+        either.throwIfAborted()
+        return { type: 'began', kind: 'voice', agent, name: spec.voice }
+      })
+      either.throwIfAborted()
+      const dialled = call(model, 'voice', {
         ...setup, instructions: spec.system, history: project({ log }), tools: schemas(spec.tools.map(name => named.get(name))),
-      }, { player, artifacts, signal: AbortSignal.any([end.signal, ...signal ? [signal] : []]) })
+      }, { player, artifacts, signal: either })
+      const session = await until(either, dialled).catch(error => {
+        dialled.then(late => late.close(error.message), () => {}) // nobody waits for it any more
+        throw error
+      })
       const hangUp = () => session.close(end.signal.reason.message)
       if (end.signal.aborted) hangUp()
       else end.signal.addEventListener('abort', hangUp, { once: true })
-      const [{ n }] = await emit(() => {
-        end.signal.throwIfAborted()
-        return { type: 'began', kind: 'voice', agent, name: spec.voice }
-      }).catch(error => { session.close(error.message); throw error })
       const begun = new Set()
       const inOrder = sequence()
       const spoken = transcript()
@@ -420,7 +429,12 @@ export async function openRuntime({
         await emit({ type: 'ended', of: n, outcome: { ok: true, value: { why } } })
       }).catch(complain).finally(over)
       return session
-    } catch (error) { over(); throw error }
+    } catch (error) {
+      const why = either.aborted ? { code: 'stopped', message: `It was stopped: ${either.reason?.message}.` } : report(error)
+      if (n !== undefined) await emit({ type: 'ended', of: n, outcome: { ok: false, ran: 'no', error: why } }).catch(complain)
+      over()
+      throw error
+    }
   }
 
   async function finish() {
@@ -435,7 +449,7 @@ export async function openRuntime({
     return back
   }
 
-  try { state = fold(await store.read(journal)) } catch (error) { await release(); throw error }
+  try { state = fold((await store.read(journal)).map(fact => freeze(fact))) } catch (error) { await release(); throw error }
   /** What was typed before a crash and no model saw. It is the user's again. */
   const recalled = unseen([...state.agents.values()]).map(textOf)
   try { await emit(recovery) } catch (error) { await release(); throw error }
