@@ -529,6 +529,33 @@ test('a call that cannot be made is over, and the next one can be', async () => 
   equal(judgeJournal(await runtime.facts()), [])
 })
 
+test('a call that is given up without a reason, or has no model, leaves nothing behind', async () => {
+  const provider = scripted()
+  const store = memoryStore()
+  let answer
+  let hungUp = 0
+  const deaf = { ...provider.model('v'), ops: { voice: (setup, { signal, ...context }) => new Promise(resolve => {
+    answer = async () => { const session = await provider.model('v').ops.voice(setup, context); session.closed.then(() => { hungUp++ }); resolve(session) }
+  }) } }
+  const first = await openRuntime({ store, models: { deaf } })
+  await first.agent('main', { voice: 'deaf' })
+  const enough = new AbortController()
+  const call = first.talk('main', { signal: enough.signal }).then(() => 'made', () => 'given up')
+  await eventually(() => answer)
+  enough.abort(null)
+  equal(await call, 'given up')
+  await answer()
+  await eventually(() => hungUp === 1, 'the call was left open')
+  await first.close()
+
+  const next = await openRuntime({ store, models: { voice: provider.model('v') } })
+  await fails(next.talk('main'), 'model')
+  await next.agent('main', { voice: 'voice' })
+  await (await next.talk('main')).ready
+  await next.close()
+  equal(judgeJournal(await next.facts()), [])
+})
+
 test('what a restart read cannot be changed from outside', async () => {
   const store = memoryStore()
   const first = await open({ store, chat: () => 'the answer' })

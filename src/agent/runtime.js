@@ -382,14 +382,14 @@ export async function openRuntime({
     const { spec, log } = agentOf(state, agent)
     if (!spec.voice) throw new RigError('unsupported', `${agent} has no voice model`)
     if (calls.has(agent)) throw new RigError('busy', `${agent} is on a call`)
+    const model = modelOf(spec.voice)
     const end = new AbortController()
+    const either = AbortSignal.any([end.signal, ...signal ? [signal] : []])
     let tools = new AbortController()
     const root = { agent, stop(why) { tools.abort(why); tools = new AbortController() } } // the call itself goes on
     const over = () => { calls.delete(agent); roots.delete(root) }
     calls.set(agent, end)
     roots.add(root)
-    const model = modelOf(spec.voice)
-    const either = AbortSignal.any([end.signal, ...signal ? [signal] : []])
     let n
     try {
       // Written down before anyone is called, as with everything that reaches out.
@@ -402,7 +402,7 @@ export async function openRuntime({
         ...setup, instructions: spec.system, history: project({ log }), tools: schemas(spec.tools.map(name => named.get(name))),
       }, { player, artifacts, signal: either })
       const session = await until(either, dialled).catch(error => {
-        dialled.then(late => late.close(error.message), () => {}) // nobody waits for it any more
+        dialled.then(late => late.close(String(error?.message ?? 'nobody waits for it'))).catch(() => {}) // it is of no use now
         throw error
       })
       const hangUp = () => session.close(end.signal.reason.message)
