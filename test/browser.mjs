@@ -165,7 +165,10 @@ try {
   const context = await open()
   await page.locator('#disorder').getByRole('button', { name: 'Go back', exact: true }).click({ timeout: 40000 })
   await page.getByText('You went back from').waitFor()
-  await live.getByText('FREEZE').first().waitFor()
+  // Where the worker could still write, the message is in the conversation. Where not, it is given back.
+  const said = await page.locator('#said').innerText()
+  console.log(`     ${said}`)
+  if (!said.includes('FREEZE')) await live.getByText('FREEZE').first().waitFor()
   await box.fill('Still there?')
   await box.press('Enter')
   await live.getByText('You said: Still there?').waitFor()

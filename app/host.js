@@ -65,7 +65,7 @@ async function start() {
   })
   await supervisor.boot(disorder.found ? { goBack } : {})
   disorder.settled()
-  say(supervisor.notice ?? (recalled.length ? `Not sent before the restart: ${recalled.join(' / ')}` : ''))
+  say([supervisor.notice, recalled.length && `Not sent before the restart: ${recalled.join(' / ')}`].filter(Boolean).join(' '))
 
   $('talk').onclick = () => { $('talk').disabled = true; talk().catch(error => say(error.message)).finally(() => { $('talk').disabled = false }) }
   $('speak').onclick = () => agents.tell('speak')
