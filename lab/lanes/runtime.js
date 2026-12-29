@@ -71,7 +71,7 @@ export async function openRuntime({
   // --- the journal
 
   async function write(at, made) {
-    const fact = freeze(plain({ ...made, n: state.n + 1, time: Date.now() }))
+    const fact = freeze(plain({ ...made, n: state.given + 1, time: Date.now() }))
     const count = judge(state, fact)
     try { await appendTo(journalOf(at.name), fact) } catch (error) {
       // Nobody knows whether it was written, so nothing may follow it in that journal. A restart reads the truth.

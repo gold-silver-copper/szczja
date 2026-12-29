@@ -20,7 +20,7 @@ import { RigError } from '../../src/errors.js'
  * An outcome is { ok: true, value } or { ok: false, ran: 'no' | 'maybe' | 'yes', error, value? }.
  * `asker` is the tool that waits for the answer to a message.
  */
-export const newState = () => ({ n: 0, agents: new Map(), open: new Map(), saved: new Map() })
+export const newState = () => ({ n: 0, given: 0, agents: new Map(), open: new Map(), saved: new Map() })
 
 const must = (holds, why) => { if (!holds) throw new RigError('fact', why) }
 
@@ -184,8 +184,8 @@ export function judge(state, fact) {
   must(Number.isInteger(n), 'A fact needs its number')
   const rule = RULES[fact.type](state, fact)
   rule.next()
-  state.n = Math.max(state.n, n)
-  return () => { rule.next() }
+  state.given = Math.max(state.given, n) // taken, though it does not count yet: another agent's fact needs another
+  return () => { rule.next(); state.n = Math.max(state.n, n) }
 }
 
 /** The state a journal leads to. A journal that cannot have happened is refused whole. */
