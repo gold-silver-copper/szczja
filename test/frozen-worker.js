@@ -48,7 +48,7 @@ connect(globalThis, {
       clearInterval(speaks)
       session.close()
       await runtime.close()
-      const said = (await runtime.facts()).filter(({ type }) => type === 'voice.said')
+      const said = (await runtime.facts()).filter(({ type }) => type === 'said')
       return { laws: judgeVoice(events), heardMs: said[0]?.heard, cut: said[0]?.cut }
     }
   },

@@ -14,7 +14,7 @@ its restart tests, its recorded calls and szcz. Nothing was benchmarked.
 
 | Case | A | B | C |
 | --- | --- | --- | --- |
-| Crash after a write began, before its result | A mark beside the conversation, reconciled at restart. With a database the mark may not have arrived yet | Lost: the call reads as "interrupted before it finished", also if it ran | `effect.started` is awaited before the tool runs |
+| Crash after a write began, before its result | A mark beside the conversation, reconciled at restart. With a database the mark may not have arrived yet | Lost: the call reads as "interrupted before it finished", also if it ran | `began` is awaited before the tool runs |
 | Two calls of one reply with the same id | Solved by a position beside the id | Both take the first result | A result belongs to `(reply, place)`. The id is only sent back |
 | Stop while a tool ignores it | Solved, with a frozen outcome and a drain | The loop waits for the tool | The effect settles now. What the tool does later has nowhere to go |
 | An approval that waits across a restart | Solved by holds a plugin arms again | No gates | Not begun, so not in the journal: it did not run, and is asked again |
@@ -27,6 +27,22 @@ C was chosen. It loses to A in the last row, and in letting a message leave runn
 In return there is one path to reason about, and restart is the same code as running.
 
 What would change this: a plugin that is needed and cannot be written with prepare, gate and review.
+
+## One kind of thing
+
+A turn, a request to a model, a tool, an operation and a voice call are all spans: `began`, then `ended`
+with an outcome. Three rules replace what each of them used to track for itself.
+
+- **A fact's place in the journal is its name.** There are no other numbers, so none can be out of order
+  or used twice.
+- **A span ends after every span in it.** Stopping, waiting for what a tool left behind, and closing
+  after a crash are this rule.
+- **A turn begins in the step that gave it something to do.** Nothing else starts one, so two cannot
+  start and a stop cannot fall between.
+
+Whether an agent is busy or on a call is read from the open spans and kept nowhere. Plugins still have
+three hooks. One that wraps a span would be shorter, but a plugin listed after the approval could then
+change what had been allowed.
 
 ## Decisions
 

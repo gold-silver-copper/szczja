@@ -9,7 +9,7 @@ import { memoryStore } from './store.js'
  *
  *   unary    image, embed, speak, transcribe, and any name you add, such as rerank or video
  *   stream   chat, an async iterable of `delta` events and one `end`
- *   duplex   voice, a session that is heard and spoken to at the same time
+ *   duplex   voice, a session that is heard and spoken to at the same time, see `openVoice`
  *
  * A provider never sees a credential. It is given transports (`fetch`, `socket`) that carry one.
  */
@@ -26,9 +26,10 @@ function operation(model, name) {
   return run
 }
 
-const context = (model, { signal, artifacts = model.artifacts } = {}) => ({ signal, artifacts })
+/** What an operation runs with: whatever the caller gave, and a place for artifacts. */
+const context = (model, options) => ({ artifacts: model.artifacts, ...options })
 
-/** Runs a unary operation. */
+/** Runs any operation but `chat`: resolves with its answer, or for `voice` with the open session. */
 export async function call(model, name, request = {}, options) {
   const run = operation(model, name)
   options?.signal?.throwIfAborted()
@@ -58,11 +59,4 @@ export async function* stream(model, request, options) {
 /** The whole reply: `{ message, usage }`. */
 export async function generate(model, request, options) {
   for await (const event of stream(model, request, options)) if (event.type === 'end') return event
-}
-
-/** Opens a duplex voice session. See `VoiceSession`. */
-export async function talk(model, setup, options = {}) {
-  const run = operation(model, 'voice')
-  options.signal?.throwIfAborted()
-  return run({ ...setup, model: model.name }, { ...options, ...context(model, options) })
 }

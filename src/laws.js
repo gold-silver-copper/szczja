@@ -4,7 +4,7 @@
  */
 const count = (map, key) => map.set(key, (map.get(key) ?? 0) + 1).get(key)
 
-/** Judges the events of a `VoiceSession`, in order. */
+/** Judges the events of a voice session, in order. */
 export function judgeVoice(events) {
   const broken = []
   const say = (at, law, why) => broken.push({ at, law, why })
@@ -62,44 +62,29 @@ export function judgeVoice(events) {
 export function judgeJournal(facts, { whole = true } = {}) {
   const broken = []
   const say = (at, law, why) => broken.push({ at, law, why })
-  const effects = new Map()
+  const spans = new Map()
   const slots = new Map()
-  const turns = new Map()
-  const accepted = new Set()
-  const gone = new Map()
-  let highest = 0
+  const used = new Map()
+  const within = n => [...spans].filter(([, { parent, open }]) => open && parent === n)
   facts.forEach((fact, at) => {
-    const { type, effect, turn } = fact
-    if (type === 'effect.started' || type === 'effect.refused') {
-      if (!(effect > highest)) say(at, 'runs-once', `effect ${effect} came again`)
-      highest = Math.max(highest, effect)
-      if (turn !== undefined && turns.get(turn)?.open !== true) say(at, 'nothing-after-the-end', `effect ${effect} belongs to turn ${turn}, which is not open`)
-      if (fact.at !== undefined && turn !== undefined && count(slots, `${fact.reply}/${fact.at}`) > 1) say(at, 'one-result-per-call', `call ${fact.at} of reply ${fact.reply} was taken twice`)
-      const group = turn ?? (fact.voice && `voice ${fact.voice.id}`)
-      effects.set(effect, { open: type === 'effect.started', turn, group, writes: fact.writes })
-      if (type === 'effect.started' && fact.kind === 'tool') for (const [other, one] of effects) {
-        if (other !== effect && one.open && one.tool && group !== undefined && one.group === group && (one.writes || fact.writes)) say(at, 'writes-are-alone', `effect ${effect} ran beside ${other}`)
+    const n = at + 1
+    const { type, kind, parent, reply, writes, of, message } = fact
+    if (type === 'began') {
+      if (parent !== undefined && !spans.get(parent)?.open) say(at, 'nothing-after-the-end', `${n} is in ${parent}, which is not open`)
+      if (reply !== undefined && count(slots, `${reply}/${fact.at}`) > 1) say(at, 'one-result-per-call', `call ${fact.at} of reply ${reply} was taken twice`)
+      if (kind === 'tool' && !fact.outcome) for (const [other, one] of within(parent)) {
+        if (one.kind === 'tool' && (one.writes || writes)) say(at, 'writes-are-alone', `${n} ran beside ${other}`)
       }
-      effects.get(effect).tool = fact.kind === 'tool'
-    } else if (type === 'effect.settled') {
-      if (!effects.get(effect)?.open) say(at, 'settles-once', `effect ${effect} settled without running`)
-      else effects.get(effect).open = false
-    } else if (type === 'turn.started') {
-      if (turns.has(turn)) say(at, 'turn-ends-once', `turn ${turn} began twice`)
-      turns.set(turn, { open: true })
-    } else if (type === 'turn.ended') {
-      if (!turns.get(turn)?.open) say(at, 'turn-ends-once', `turn ${turn} ended twice`)
-      turns.set(turn, { open: false })
-      for (const [id, one] of effects) if (one.open && one.turn === turn) say(at, 'nothing-after-the-end', `turn ${turn} ended before effect ${id}`)
-    } else if (type === 'message.accepted') accepted.add(fact.id)
-    else if (type === 'message.taken' || type === 'message.recalled') {
-      if (!accepted.has(fact.id)) say(at, 'messages-are-kept', `message ${fact.id} was never sent`)
-      if (count(gone, fact.id) > 1) say(at, 'messages-are-kept', `message ${fact.id} was used twice`)
+      spans.set(n, { kind, parent, writes, open: !fact.outcome })
+    } else if (type === 'ended') {
+      if (!spans.get(of)?.open) say(at, 'ends-once', `${of} ended and was not open`)
+      for (const [inside] of within(of)) say(at, 'nothing-after-the-end', `${of} ended before ${inside}`)
+      if (spans.has(of)) spans.get(of).open = false
+    } else if (type === 'taken' || type === 'recalled') {
+      if (facts[message - 1]?.type !== 'message' || message > n) say(at, 'messages-are-kept', `message ${message} was never sent`)
+      if (count(used, message) > 1) say(at, 'messages-are-kept', `message ${message} was used twice`)
     }
   })
-  if (whole) {
-    for (const [id, { open }] of effects) if (open) say(facts.length, 'settles-once', `effect ${id} never settled`)
-    for (const [id, { open }] of turns) if (open) say(facts.length, 'turn-ends-once', `turn ${id} never ended`)
-  }
+  if (whole) for (const [n, { open }] of spans) if (open) say(facts.length, 'ends-once', `${n} never ended`)
   return broken
 }

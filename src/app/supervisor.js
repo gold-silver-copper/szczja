@@ -1,13 +1,13 @@
-import { canonical, digest } from '../bytes.js'
-import { systemClock, until } from '../clock.js'
-import { user } from '../content.js'
+import { canonical } from '../bytes.js'
+import { oneByOne, systemClock, until } from '../clock.js'
 import { RigError } from '../errors.js'
+import { call } from '../model.js'
 import { openRuntime } from '../agent/runtime.js'
 import { scripted } from '../providers/scripted.js'
 import { memoryStore } from '../store.js'
 import { serveInterface } from './port.js'
 
-export const ENTRY = 'main.js'
+const ENTRY = 'main.js'
 const NAME = /^[\w-]+(\/[\w-]+)*\.(js|css|json|svg|md)$/
 
 /**
@@ -22,202 +22,143 @@ const NAME = /^[\w-]+(\/[\w-]+)*\.(js|css|json|svg|md)$/
  *   stage.open({ files, port, live }) -> { ready, failed, show(), type(text), text(), close() }
  *
  * `ready` resolves when the version says so and `failed` with the first error it reports.
+ *
+ * Resolves once a version runs: the one that was live, or the last one before it that still starts.
+ * Give `goBack` if the last page did not end in order: it is asked, with the live version and the one
+ * before, whether to leave the live one out. A page that froze looks like one that crashed, so only the
+ * user can tell.
  */
-export class Supervisor {
-  #store; #stage; #serve; #clock; #seed; #startMs; #answerMs
-  #frame = null
-  #busy = Promise.resolve()
-  /** What the host should tell the user, or null. */
-  notice = null
-  live = null
-
-  constructor({ store, stage, seed, serve, clock = systemClock, startMs = 8000, answerMs = 4000 }) {
-    this.#store = store
-    this.#stage = stage
-    this.#seed = seed
-    this.#serve = serve
-    this.#clock = clock
-    this.#startMs = startMs
-    this.#answerMs = answerMs
-  }
-
-  /** One change at a time: two at once could each remove the other's frame. */
-  #alone(work) {
-    const run = this.#busy.then(work)
-    this.#busy = run.catch(() => {})
-    return run
-  }
-
+export async function supervise({ store, stage, seed, serve, goBack, clock = systemClock, startMs = 8000, answerMs = 4000 }) {
   /**
-   * Starts the version that was live, or the last one before it that still starts. Give `goBack` if the
-   * last page did not end in order: it is asked, with the live version and the one before, whether to
-   * leave the live one out. A page that froze looks like one that crashed, so only the user can tell.
+   * All there is to keep, written as one. A version is { note, time, files, parent } and known by its
+   * place. `draft` is null while it is the live version, and `trial` names a change that is being tested.
    */
-  boot({ goBack } = {}) {
-    return this.#alone(async () => {
-      if (!await this.#store.get('app:live')) await this.#publish(await this.#record('Original', this.#seed, null))
-      const trial = await this.#store.get('app:trial')
-      if (trial) {
-        await this.#store.delete('app:trial')
-        this.notice = `The change "${trial}" never finished its test: it froze the page, or the page was closed. It did not go live.`
-      }
-      let id = await this.#store.get('app:live')
-      const live = await this.#store.get(`app:version:${id}`)
-      // After a test that never finished it is known what happened, and the live version had no part in it.
-      if (goBack && !trial && live?.parent) {
-        const before = await this.#store.get(`app:version:${live.parent}`)
-        if (before && await goBack(live, before)) {
-          this.notice = `You went back from "${live.note}" to "${before.note}".`
-          id = live.parent
-        }
-      }
-      while (id) {
-        const version = await this.#store.get(`app:version:${id}`)
-        const problem = version ? await this.#swap(version) : 'its files are gone'
-        if (!problem) {
-          if (await this.#store.get('app:live') !== id) await this.#store.set('app:live', id)
-          return id
-        }
-        this.notice = `"${version?.note ?? id}" did not start and was rolled back: ${problem}`
-        id = version?.parent
-      }
-      throw new RigError('app', this.notice)
-    })
+  let app = await store.get('app') ?? { versions: [{ note: 'Original', time: clock.now(), files: seed, parent: null }], live: 0, draft: null, trial: null }
+  const save = async change => {
+    const next = { ...app, ...change }
+    await store.set('app', next)
+    app = next
   }
+  const alone = oneByOne() // two changes at once could each remove the other's frame
+  const draft = () => app.draft ?? app.versions[app.live].files
+  let frame = null
+  /** What the host should tell the user, or null. */
+  let notice = null
 
-  // --- the draft, which nothing runs
-
-  async draft() { return await this.#store.get('app:draft') ?? (await this.#store.get(`app:version:${this.live}`))?.files ?? this.#seed }
-  async write(name, content) {
-    if (!NAME.test(name)) throw new RigError('app', `Not a file of an interface: ${name}`)
-    if (typeof content !== 'string') throw new RigError('app', 'Files hold text')
-    return this.#alone(async () => { await this.#store.set('app:draft', { ...await this.draft(), [name]: content }) })
-  }
-  async remove(name) {
-    return this.#alone(async () => {
-      const { [name]: gone, ...rest } = await this.draft()
-      if (gone === undefined) throw new RigError('app', `There is no file ${name}`)
-      await this.#store.set('app:draft', rest)
-    })
-  }
-  async discard() { return this.#alone(() => this.#store.delete('app:draft')) }
-
-  /** Tests the draft, and if it passes puts it live as a new version. Throws what was wrong with it. */
-  apply(note) {
-    return this.#alone(async () => {
-      const files = await this.draft()
-      if (canonical(files) === canonical((await this.#store.get(`app:version:${this.live}`))?.files)) throw new RigError('app', 'Nothing has changed')
-      const version = await this.#record(String(note || 'Untitled change').slice(0, 120), files, this.live)
-      await this.#store.set('app:trial', version.note)
-      const problem = await this.#rehearse(version.files) ?? await this.#swap(version)
-      await this.#store.delete('app:trial')
-      if (problem) throw new RigError('app', `It did not go live, and what runs was not touched. ${problem}`)
-      await this.#publish(version)
-      await this.#store.delete('app:draft')
-      return version.id
-    })
-  }
-
-  restore(id) {
-    return this.#alone(async () => {
-      const version = await this.#store.get(`app:version:${id}`)
-      if (!version) throw new RigError('app', `There is no version ${id}`)
-      const problem = await this.#swap(version)
-      if (problem) throw new RigError('app', `"${version.note}" did not start: ${problem}`)
-      await this.#store.set('app:live', id)
-    })
-  }
-
-  async versions() {
-    const ids = await this.#store.get('app:versions') ?? []
-    const all = await Promise.all(ids.map(id => this.#store.get(`app:version:${id}`)))
-    return all.filter(Boolean).map(({ id, note, time, parent }) => ({ id, note, time, parent, live: id === this.live }))
-  }
-
-  async close() { await this.#busy; this.#frame?.close(); this.#frame = null }
-
-  /** `parent` is part of the id, so going back to old files is a new version and never a loop. */
-  async #record(note, files, parent) { return { id: (await digest({ files, parent })).slice(0, 16), note, files, parent, time: this.#clock.now() } }
-
-  async #publish(version) {
-    await this.#store.set(`app:version:${version.id}`, version)
-    const ids = await this.#store.get('app:versions') ?? []
-    if (!ids.includes(version.id)) await this.#store.set('app:versions', [...ids, version.id])
-    await this.#store.set('app:live', version.id) // last, so it never names files that are not there
-  }
-
-  /** Whether the frame got ready in time: null, or what went wrong. */
-  async #start(frame) {
-    const late = new AbortController()
-    try {
-      return await Promise.race([
-        frame.ready.then(() => null),
-        frame.failed,
-        this.#clock.sleep(this.#startMs, late.signal).then(() => `It was not ready within ${this.#startMs / 1000} seconds`),
-      ])
-    } finally { late.abort() }
-  }
-
-  /** Starts `version` beside what runs and puts it in its place. */
-  async #swap(version) {
+  /** Starts `files` out of sight on a port that `serve` answers. Rejects with what went wrong. */
+  async function start(files, serve, live) {
+    if (typeof files[ENTRY] !== 'string') throw new RigError('app', `${ENTRY} is missing`)
     const { port1, port2 } = new MessageChannel()
-    const detach = this.#serve(port1)
-    let frame
+    const detach = serve(port1)
+    const late = new AbortController()
+    let opened
+    const close = () => { opened?.close(); detach() }
     try {
-      if (typeof version.files[ENTRY] !== 'string') throw new Error(`${ENTRY} is missing`)
-      frame = await this.#stage.open({ files: version.files, port: port2, live: true })
-      const problem = await this.#start(frame)
-      if (problem) throw new Error(problem)
-    } catch (error) { frame?.close(); detach(); return error.message }
-    const old = this.#frame
-    this.#frame = { close() { frame.close(); detach() } }
-    this.live = version.id
-    frame.show()
-    old?.close()
-    return null
+      opened = await stage.open({ files, port: port2, live })
+      const problem = await Promise.race([
+        opened.ready, opened.failed,
+        clock.sleep(startMs, late.signal).then(() => `It was not ready within ${startMs / 1000} seconds`),
+      ])
+      if (problem) throw new RigError('app', problem)
+      return { ...opened, close }
+    } catch (error) { close(); throw error } finally { late.abort() }
   }
 
-  /** Whether the files make an interface one can talk through: null, or what went wrong. */
-  async #rehearse(files) {
-    if (typeof files[ENTRY] !== 'string') return `${ENTRY} is missing`
+  /** Starts `files` beside what runs and puts them in its place. */
+  async function swap(files) {
+    const next = await start(files, serve, true)
+    next.show()
+    frame?.close()
+    frame = next
+  }
+
+  /** Throws unless the files make an interface one can talk through. */
+  async function rehearse(files) {
     const word = `rehearsal-${crypto.randomUUID().slice(0, 8)}`
     const typed = `typed-${crypto.randomUUID().slice(0, 8)}`
-    const heard = []
-    const inTime = answer => until(AbortSignal.timeout(this.#answerMs), answer) // a frozen version never answers
-    const provider = scripted({ chat: ({ messages }) => { heard.push(JSON.stringify(messages.at(-1))); return `Yes: ${word}` } })
+    const inTime = answer => until(AbortSignal.timeout(answerMs), answer) // a frozen version never answers
+    let arrived = false
+    const provider = scripted({ chat({ messages }) { arrived ||= JSON.stringify(messages.at(-1)).includes(typed); return `Yes: ${word}` } })
     const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('rehearsal') } })
-    let frame
-    let detach
+    let trial
     try {
       await runtime.agent('main', { model: 'main' })
-      // What it finds is not empty: a picture, an answer and a request that was stopped.
-      const { images: [picture] } = await provider.model('rehearsal').ops.image({ prompt: 'red' }, { artifacts: runtime.artifacts })
-      await runtime.send('main', user('Before', picture).parts)
+      // What it finds is not empty: a picture and an answer.
+      const { images: [picture] } = await call(provider.model('rehearsal'), 'image', { prompt: 'red' }, { artifacts: runtime.artifacts })
+      await runtime.send('main', ['Before', picture])
       await runtime.idle('main')
-      heard.length = 0
 
-      const { port1, port2 } = new MessageChannel()
-      detach = serveInterface(runtime, port1)
-      frame = await this.#stage.open({ files, port: port2, live: false })
-      let failure = null
-      frame.failed.then(problem => { failure = problem })
-      const problem = await this.#start(frame)
-      if (problem) return problem
-      if (!await inTime(frame.type(typed))) return 'In the rehearsal there was no text box to type a message in'
-      const end = this.#clock.now() + this.#answerMs
-      while (this.#clock.now() < end) {
-        if (failure) return `In the rehearsal: ${failure}`
-        const shown = await inTime(frame.text())
+      trial = await start(files, port => serveInterface(runtime, port), false)
+      let failure
+      trial.failed.then(problem => { failure = problem })
+      if (!await inTime(trial.type(typed))) throw new Error('there was no text box to type a message in')
+      for (const end = clock.now() + answerMs; clock.now() < end; await clock.sleep(30)) {
+        if (failure) throw new Error(failure)
         // The word was on the page before, so the new answer is told by its count.
-        if (heard.some(message => message.includes(typed)) && shown.split(word).length > 2) return null
-        await this.#clock.sleep(30)
+        if ((await inTime(trial.text())).split(word).length > 2 && arrived) return
       }
-      return heard.some(message => message.includes(typed)) ? 'In the rehearsal the answer never appeared on the page' : 'In the rehearsal a message was typed and sent with Enter, and never arrived'
-    } catch (error) { return `In the rehearsal: ${error.message}` } finally {
-      frame?.close()
-      detach?.()
+      throw new Error(arrived ? 'the answer never appeared on the page' : 'a message was typed and sent with Enter, and never arrived')
+    } catch (error) { throw new RigError('app', `In the rehearsal: ${error.message}`) } finally {
+      trial?.close()
       await runtime.close()
     }
+  }
+
+  if (app.trial) {
+    notice = `The change "${app.trial}" never finished its test: it froze the page, or the page was closed. It did not go live.`
+  }
+  let id = app.live
+  const before = app.versions[app.versions[id].parent]
+  // After a test that never finished it is known what happened, and the live version had no part in it.
+  if (goBack && !app.trial && before && await goBack(app.versions[id], before)) {
+    notice = `You went back from "${app.versions[id].note}" to "${before.note}".`
+    id = app.versions[id].parent
+  }
+  while (true) {
+    const { note, files, parent } = app.versions[id]
+    try { await swap(files); break } catch (error) {
+      notice = `"${note}" did not start and was rolled back: ${error.message}`
+      if (parent === null) throw new RigError('app', notice)
+      id = parent
+    }
+  }
+  await save({ live: id, trial: null })
+
+  return {
+    notice, draft,
+
+    /** Changes a file of the draft, which nothing runs. */
+    async write(name, content) {
+      if (!NAME.test(name)) throw new RigError('app', `Not a file of an interface: ${name}`)
+      if (typeof content !== 'string') throw new RigError('app', 'Files hold text')
+      return alone(() => save({ draft: { ...draft(), [name]: content } }))
+    },
+
+    /** Tests the draft, and if it passes puts it live as a new version. Throws what was wrong with it. */
+    apply: note => alone(async () => {
+      const files = draft()
+      if (canonical(files) === canonical(app.versions[app.live].files)) throw new RigError('app', 'Nothing has changed')
+      const version = { note: String(note || 'Untitled change').slice(0, 120), time: clock.now(), files, parent: app.live }
+      await save({ trial: version.note })
+      try {
+        await rehearse(files)
+        await swap(files)
+      } catch (error) {
+        await save({ trial: null })
+        throw new RigError('app', `It did not go live, and what runs was not touched. ${error.message}`)
+      }
+      await save({ versions: [...app.versions, version], live: app.versions.length, draft: null, trial: null })
+      return app.live
+    }),
+
+    restore: id => alone(async () => {
+      if (!app.versions[id]) throw new RigError('app', `There is no version ${id}`)
+      await swap(app.versions[id].files)
+      await save({ live: id })
+    }),
+
+    versions: () => app.versions.map(({ note, time }, id) => ({ id, note, time, live: id === app.live })),
+    close: () => alone(() => frame.close()),
   }
 }
 

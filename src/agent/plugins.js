@@ -34,7 +34,7 @@ export function memory({ model, top = 3, floor = 0.2 }) {
       await runtime.save(`memory:${crypto.randomUUID()}`, { model, text: value, vector })
     },
 
-    async prepare({ agent, turn, kind }, { can, messages, call, saved, savedKeys }) {
+    async prepare({ agent, parent: turn, kind }, { can, messages, call, saved, savedKeys }) {
       if (kind !== 'chat' || !can(`model:${model}`)) return
       const items = savedKeys().filter(key => key.startsWith('memory:')).map(saved).filter(item => item.model === model)
       const question = textOf(messages().findLast(({ role }) => role === 'user')).trim()
@@ -49,5 +49,3 @@ export function memory({ model, top = 3, floor = 0.2 }) {
     },
   }
 }
-
-export { verifyJournal } from './verify.js'

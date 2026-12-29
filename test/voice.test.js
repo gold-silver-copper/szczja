@@ -1,7 +1,7 @@
 import { toBase64 } from '../src/bytes.js'
 import { realtime } from '../src/providers/openai-realtime.js'
 import { sound } from '../src/providers/scripted-call.js'
-import { judgeJournal, judgeVoice, memoryStore, openRuntime, Player, scripted, talk, VoiceCore } from '../src/index.js'
+import { call as operate, judgeJournal, judgeVoice, memoryStore, openai, openRuntime, Player, scripted, VoiceCore } from '../src/index.js'
 import { equal, fails, fixture, ok, test, turn } from './harness.js'
 
 /** Speaks and listens to a call in steps of 100 ms of its own time. */
@@ -16,7 +16,7 @@ export async function pump(session, time, ms, loud = false) {
 async function call(voice, setup = {}) {
   const time = { now: 0 }
   const events = []
-  const session = await talk(scripted({ voice }).model('v'), setup, { player: new Player(() => time.now) })
+  const session = await operate(scripted({ voice }).model('v'), 'voice', setup, { player: new Player(() => time.now) })
   session.listen(event => events.push(event))
   await session.ready
   const of = type => events.filter(event => event.type === type)
@@ -236,6 +236,36 @@ test('writes asked for in one spoken reply run one by one, and a stop reaches th
   session.close()
   await runtime.close()
   equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('a call to OpenAI is opened with a secret for it alone, and ends with its socket', async () => {
+  const sockets = []
+  class WebSocket {
+    readyState = 1
+    bufferedAmount = 0
+    sent = []
+    constructor(url, protocols) { Object.assign(this, { url, protocols }); sockets.push(this); queueMicrotask(() => this.onopen()) }
+    send(data) { this.sent.push(JSON.parse(data)) }
+    close() { this.readyState = 3; this.closed = true }
+    tell(event) { this.onmessage({ data: JSON.stringify(event) }) }
+  }
+  const asked = []
+  const ai = openai({ WebSocket, fetch: async (url, { body }) => { asked.push([url, JSON.parse(body)]); return Response.json({ value: 'for-one-call' }) } })
+  const session = await operate(ai.model('gpt-realtime-mini'), 'voice', { instructions: 'x' })
+  const [socket] = sockets
+  equal(asked, [['https://api.openai.com/v1/realtime/client_secrets', { session: { type: 'realtime', model: 'gpt-realtime-mini' } }]])
+  equal([socket.url, socket.protocols], ['wss://api.openai.com/v1/realtime?model=gpt-realtime-mini', ['realtime', 'openai-insecure-api-key.for-one-call']])
+  socket.tell({ type: 'session.created' })
+  equal(socket.sent.map(({ type }) => type), ['session.update'])
+  socket.tell({ type: 'session.updated' })
+  await session.ready
+  session.mic(new Uint8Array(4800))
+  socket.bufferedAmount = 1e6
+  session.mic(new Uint8Array(4800))
+  equal([socket.sent.length, session.dropped], [2, 1], 'late sound was queued')
+  socket.onclose({ code: 1006, reason: '' })
+  equal(await session.closed, 'The connection closed (1006)')
+  ok(socket.closed)
 })
 
 test('what waits behind a reply that is cut moves up', () => {

@@ -1,7 +1,8 @@
 // The part of the page no agent edits. It keeps the versions and every answer to "may I?", and shows
 // the interface in a frame that can reach neither. The agents and calls are in `worker.js`.
-import { Supervisor } from '../src/app/supervisor.js'
+import { supervise } from '../src/app/supervisor.js'
 import { frameStage } from '../src/app/frame-stage.js'
+import { oneByOne } from '../src/clock.js'
 import { openSound } from '../src/host/browser-audio.js'
 import { browserStore } from '../src/host/browser-store.js'
 import { connect } from '../src/host/rpc.js'
@@ -15,14 +16,15 @@ if (token) sessionStorage.setItem('token', token)
 history.replaceState(null, '', location.pathname + location.search)
 
 /** Asks in this page, where no version of the interface can draw or click. One question at a time. */
-let asking = Promise.resolve()
-const allow = ({ agent, name, args }, { signal }) => asking = asking.catch(() => {}).then(() => new Promise(resolve => {
-  if (signal.aborted) return resolve(false)
+const inTurn = oneByOne()
+const ask = (question, yes, no, signal) => inTurn(() => new Promise(resolve => {
+  if (signal?.aborted) return resolve(false)
   const dialog = $('ask')
-  dialog.querySelector('p').textContent = `${agent} wants to use ${name}: ${JSON.stringify(args).slice(0, 600)}`
+  dialog.querySelector('p').textContent = question
+  for (const button of dialog.querySelectorAll('button')) button.textContent = button.value === 'yes' ? yes : no
   dialog.returnValue = 'no'
   dialog.onclose = () => resolve(dialog.returnValue === 'yes')
-  signal.addEventListener('abort', () => dialog.close('no'), { once: true })
+  signal?.addEventListener('abort', () => dialog.close('no'), { once: true })
   dialog.showModal()
 }))
 
@@ -31,7 +33,7 @@ let hungup = () => {}
 const worker = new Worker(new URL('worker.js', import.meta.url), { type: 'module' })
 worker.onerror = event => say(`The agents stopped: ${event.message ?? 'their program could not be loaded'}`)
 const agents = connect(worker, {
-  allow,
+  allow: ({ agent, name, args }, { signal }) => ask(`${agent} wants to use ${name}: ${JSON.stringify(args).slice(0, 600)}`, 'Allow', 'Do not allow', signal),
   draft: () => supervisor.draft(),
   write: ({ name, content }) => supervisor.write(name, content),
   apply: note => supervisor.apply(note),
@@ -49,7 +51,7 @@ async function start() {
   const disorder = openMark(`open:${database}`)
 
   let ports = 0
-  supervisor = new Supervisor({
+  supervisor = await supervise({
     store: await browserStore(database), seed,
     stage: frameStage({ parent: $('stage'), page: new URL('frame.html', location.href).href }),
     serve(port) {
@@ -57,8 +59,10 @@ async function start() {
       agents.tell('interface', { id, port }, [port])
       return () => agents.tell('detach', id)
     },
+    ...disorder.found && {
+      goBack: (live, before) => ask(`The last page did not end in order. The interface "${live.note}" may have frozen it. Start it again, or go back to "${before.note}"?`, 'Go back', 'Start it again'),
+    },
   })
-  await supervisor.boot(disorder.found ? { goBack } : {})
   disorder.settled()
   say(supervisor.notice ?? (recalled.length ? `Not sent before the restart: ${recalled.join(' / ')}` : ''))
 
@@ -85,14 +89,6 @@ function openMark(name) {
   return { found, settled() { settled = true; mark(!document.hidden) } }
 }
 
-const goBack = (live, before) => new Promise(resolve => {
-  const dialog = $('disorder')
-  dialog.querySelector('p').textContent = `The last page did not end in order. The interface "${live.note}" may have frozen it. Start it again, or go back to "${before.note}"?`
-  dialog.returnValue = 'again'
-  dialog.onclose = () => resolve(dialog.returnValue === 'back')
-  dialog.showModal()
-})
-
 async function talk() {
   const over = new Promise(resolve => { hungup = resolve })
   // Before the call, which costs money: a question about the microphone may wait for long.
@@ -111,9 +107,9 @@ async function talk() {
   }
 }
 
-async function showVersions(supervisor) {
+function showVersions(supervisor) {
   const list = $('history').querySelector('ol')
-  list.replaceChildren(...(await supervisor.versions()).map(({ id, note, time, live }) => {
+  list.replaceChildren(...supervisor.versions().map(({ id, note, time, live }) => {
     const item = document.createElement('li')
     const button = Object.assign(document.createElement('button'), { textContent: live ? 'Running' : 'Go back to this', disabled: live })
     button.onclick = () => supervisor.restore(id).then(() => showVersions(supervisor), error => say(error.message))

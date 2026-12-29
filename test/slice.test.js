@@ -1,6 +1,6 @@
 import { crew, demo } from '../app/crew.js'
 import { serveInterface } from '../src/app/port.js'
-import { interfaceTools, Supervisor } from '../src/app/supervisor.js'
+import { interfaceTools, supervise } from '../src/app/supervisor.js'
 import { artifactsOf } from '../src/content.js'
 import { judgeJournal, judgeVoice, memoryStore, openRuntime, Player, verifyJournal } from '../src/index.js'
 import { crashEverywhere } from './agent.test.js'
@@ -26,9 +26,9 @@ test('two agents, pictures, memory, an interrupted call and a new interface in t
   }
   const runtime = await open()
   const stage = fakeStage()
-  const supervisor = app.supervisor = new Supervisor({ store, stage, seed: { 'main.js': GOOD }, serve: port => serveInterface(runtime, port) })
-  await supervisor.boot()
+  const supervisor = app.supervisor = await supervise({ store, stage, seed: { 'main.js': GOOD }, serve: port => serveInterface(runtime, port) })
   const lead = () => runtime.view().agents.find(({ name }) => name === 'lead')
+  const now = (agent, kind) => agent.open.some(span => span.kind === kind)
 
   // A picture, from memory, by way of the painter.
   await stage.shown[0].type('Paint the fox')
@@ -60,8 +60,8 @@ test('two agents, pictures, memory, an interrupted call and a new interface in t
   while (!stage.shown[0]?.screen.second) await pump(session, time, 100)
   await swap
   ok(!old.open && stage.shown.length === 1)
-  equal([lead().voice !== null, events.at(-1).type === 'ended'], [true, false], 'the call ended')
-  equal(stage.shown[0].screen.view.agents.find(({ name }) => name === 'painter').turn !== null, true, 'the new interface does not show the work')
+  equal([now(lead(), 'voice'), events.at(-1).type === 'ended'], [true, false], 'the call ended')
+  ok(now(stage.shown[0].screen.view.agents.find(({ name }) => name === 'painter'), 'turn'), 'the new interface does not show the work')
 
   held.go()
   await runtime.idle('painter')
@@ -69,7 +69,7 @@ test('two agents, pictures, memory, an interrupted call and a new interface in t
   await eventually(() => stage.shown[0].screen.text.includes('The painter is done'), 'the new interface was not told')
   session.close()
   await session.closed
-  await eventually(() => lead().voice === null)
+  await eventually(() => !now(lead(), 'voice'))
   equal(judgeVoice(events), [])
   const talked = lead().log.filter(({ kind }) => ['heard', 'said'].includes(kind)).map(({ kind }) => kind)
   equal(talked, ['heard', 'said', 'heard', 'said'], 'the call is not in the order in which it was spoken')

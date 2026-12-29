@@ -105,9 +105,8 @@ export function scriptedCall(link, turns, { pace = 4 } = {}) {
     transcripts = transcripts.filter(({ wait }) => wait >= 0)
   }
 
-  link.listen({
-    close() {},
-    frame(data) {
+  link.listen(({ type, data }) => {
+    if (type === 'frame') {
       const event = JSON.parse(data)
       switch (event.type) {
         case 'session.update': return send('session.updated', { session: event.session })
@@ -129,7 +128,7 @@ export function scriptedCall(link, turns, { pace = 4 } = {}) {
           return send('conversation.item.truncated', { item_id: event.item_id, content_index: 0, audio_end_ms: event.audio_end_ms })
         }
       }
-    },
+    }
   })
   send('session.created', { session: { type: 'realtime' } })
 }

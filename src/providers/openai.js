@@ -2,6 +2,7 @@ import { fromBase64, toBase64 } from '../bytes.js'
 import { callsOf, textOf } from '../content.js'
 import { RigError } from '../errors.js'
 import { post } from '../http.js'
+import { webSocketLink } from '../link.js'
 import { defineProvider } from '../model.js'
 import { sse } from '../sse.js'
 import { openVoice } from '../voice.js'
@@ -12,11 +13,11 @@ const HOME = 'https://api.openai.com/v1/'
 /**
  * OpenAI, and any server that speaks its chat format: pass `base` for Ollama, llama.cpp and others.
  *
- * `fetch` must already carry the credential (see `authorized`). `socket(model)` resolves to a link
- * for a voice session (see `webSocketLink`). `limit` is the server's name for `maxTokens`. `extra` in any request is merged over what is built
+ * `fetch` must already carry the credential (see `authorized`). A voice session is opened at `calls`
+ * with a secret for that session alone, which `fetch` asks for. `limit` is the server's name for `maxTokens`. `extra` in any request is merged over what is built
  * here, so a parameter this file does not know can still be sent.
  */
-export function openai({ fetch, socket, base = HOME, id = 'openai', artifacts, limit = base === HOME ? 'max_completion_tokens' : 'max_tokens' } = {}) {
+export function openai({ fetch, WebSocket, calls = 'wss://api.openai.com/v1/realtime', base = HOME, id = 'openai', artifacts, limit = base === HOME ? 'max_completion_tokens' : 'max_tokens' } = {}) {
   const at = path => new URL(path, base.endsWith('/') ? base : `${base}/`).href
   const send = (path, body, { signal }) => {
     if (!fetch) throw new RigError('unsupported', `${id} was given no fetch`)
@@ -79,8 +80,10 @@ export function openai({ fetch, socket, base = HOME, id = 'openai', artifacts, l
       },
 
       async voice(setup, context) {
-        if (!socket) throw new RigError('unsupported', `${id} was given no socket`)
-        return openVoice({ ...context, setup, wire: realtime(), link: await socket(setup.model, context) })
+        const { model } = setup
+        const { value } = await (await send('realtime/client_secrets', { session: { type: 'realtime', model } }, context)).json()
+        const link = await webSocketLink(`${calls}?model=${encodeURIComponent(model)}`, { protocols: ['realtime', `openai-insecure-api-key.${value}`], signal: context.signal, WebSocket })
+        return openVoice({ ...context, setup, wire: realtime(), link })
       },
     },
   })
