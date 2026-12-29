@@ -7,7 +7,7 @@ import { call, stream } from '../model.js'
 import { outlet } from '../outlet.js'
 import { oneByOne, sleep, until, within } from '../time.js'
 import { project, requestOf, resultParts } from './project.js'
-import { agentOf, answerTo, fold, isBelow, isGranted, judge, judgeOutcome, openOf, recall, recovery, unseen, wakes } from './state.js'
+import { agentOf, answerTo, fold, isBelow, isGranted, judge, judgeOutcome, openOf, recall, recovery, starterOf, unseen, wakes } from './state.js'
 
 const REVIEW_MS = 5000
 const plain = value => JSON.parse(JSON.stringify(value))
@@ -240,9 +240,11 @@ export async function openRuntime({
         await emit(state => {
           scope.signal.throwIfAborted()
           const { waiting } = agentOf(state, agent)
-          const first = waiting.find(({ mode }) => mode !== 'inform')
-          if (!step && !first) throw new RigError('recalled', 'Nobody waits for the answer any more.')
-          if (!step && first.asker !== undefined) question = first.n
+          if (!step) {
+            const first = starterOf(agentOf(state, agent))
+            if (!first) throw new RigError('recalled', 'Nobody waits for the answer any more.')
+            if (first.asker !== undefined) question = first.n
+          }
           return waiting.filter(({ n, mode, asker }) => asker === undefined ? mode !== 'queue' || (all && !question) : n === question).map(message => ({ type: 'taken', turn: n, message: message.n }))
         })
         const { n: reply, outcome: { value: { message } } } = await chat(scope)

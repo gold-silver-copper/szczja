@@ -209,7 +209,9 @@ function starts({ log }, { n, mode, by, asker }) {
   const stopped = ['stopped', 'interrupted'].includes(last?.outcome.error?.code)
   return mode !== 'inform' && (by === 'user' || asker !== undefined || !stopped || n > last.n)
 }
-export const wakes = (state, name) => !openOf(state, name, 'turn') && agentOf(state, name).waiting.some(message => starts(agentOf(state, name), message))
+/** The first message that may start a turn of an agent, if one waits. */
+export const starterOf = agent => agent.waiting.find(message => starts(agent, message))
+export const wakes = (state, name) => !openOf(state, name, 'turn') && Boolean(starterOf(agentOf(state, name)))
 
 /** What came of message `n`: null while it is open, or { error } or { text, artifacts }. */
 export function answerTo({ log, waiting }, n) {

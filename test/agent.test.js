@@ -686,6 +686,17 @@ test('a question taken back while its turn is being written down is not put to t
   equal(await over(), ['cancelled', 'MARK-C'])
 })
 
+test('what was left from before a stop goes with the next question and gets no turn of its own', async () => {
+  const { runtime, asked, over } = await sharing()
+  await runtime.send('G', 'MARK-user')
+  await eventually(() => asked.length === 1)
+  await runtime.send('G', 'MARK-clock', { by: 'clock' })
+  await runtime.stop('G')
+  await runtime.send('P', 'go')
+  await over()
+  equal(asked, [['MARK-user'], ['MARK-clock', 'MARK-P']])
+})
+
 test('a question that fails takes nothing from the other', async () => {
   const { both, over } = await sharing({ works: true, breaks: 'MARK-P' })
   await both('P', 'C')
