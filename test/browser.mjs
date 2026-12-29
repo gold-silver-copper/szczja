@@ -22,7 +22,6 @@ try {
   await box.fill('Paint the fox')
   await box.press('Enter')
   await live.locator('img').first().waitFor()
-  await page.waitForFunction(() => true)
   must(await live.locator('img').first().evaluate(async image => { await image.decode(); return image.naturalWidth === 48 }), 'The picture is not shown')
   console.log('ok   a picture is painted and shown')
 
@@ -43,17 +42,26 @@ try {
   // A new interface during a call, by the agent, after the host asked.
   await page.locator('#talk').click()
   await page.locator('#speak').click()
-  await live.getByText('Once there was a sea').first().waitFor({ timeout: 40000, state: 'attached' }).catch(() => {}) // told once it was heard or cut
+  await live.getByText('Tell me a long story').waitFor()
   await box.fill('Make it violet')
   await box.press('Enter')
   await page.locator('#ask').getByRole('button', { name: 'Allow', exact: true }).click()
-  await live.locator('body').evaluate(async body => { while (getComputedStyle(body).backgroundColor !== 'rgb(102, 51, 153)') await new Promise(resolve => setTimeout(resolve, 50)) })
-  must(await page.locator('#call').isVisible(), 'The call ended with the old interface')
+  // Asked from outside, since the frame that is asked may be the one that goes.
+  let colour
+  for (const end = Date.now() + 15000; colour !== 'rgb(102, 51, 153)' && Date.now() < end; await page.waitForTimeout(50)) {
+    colour = await live.locator('body').evaluate(body => getComputedStyle(body).backgroundColor, null, { timeout: 2000 }).catch(() => undefined)
+  }
+  must(colour === 'rgb(102, 51, 153)', `The page is ${colour}`)
+  // The same call goes on: the person speaks over the story, and the new interface shows it.
+  await page.locator('#speak').click()
+  await live.getByText('(cut after').first().waitFor()
+  await live.getByText('Stop. Paint the fox instead.').waitFor()
+  await live.getByText('The painter is done').waitFor()
   await page.locator('#hang').click()
   await page.locator('#talk').waitFor()
   await mkdir('shots', { recursive: true })
   await page.screenshot({ path: `shots/${name}.png` })
-  console.log('ok   the agent replaced its interface during a call')
+  console.log('ok   the agent replaced its interface during a call, which went on in the new one')
 
   await page.evaluate(() => { document.querySelector('#stage iframe').contentWindow.location = 'https://example.com/' }).catch(() => {})
   await page.waitForTimeout(1000)
