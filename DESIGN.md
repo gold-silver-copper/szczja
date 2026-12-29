@@ -76,12 +76,23 @@ can: the frames, the sound devices and the user's answers. The runtime did not c
 - The worker's policy, sent as a header, lets it reach its own origin and OpenAI and nothing else.
 - Sound goes between the worker and the audio thread. The audio thread tells the time, so `heard` stays
   true while the page is stuck.
-- The page says every second that it is alive. If it stops, the worker marks the live version, and takes
-  the mark back if the page goes on. A mark that is left means that the page never came back, and the next
-  start goes to the version before. A version that freezes during its test is told apart by `app:trial`.
+- A mark in the page's storage stands while the page is open and seen. If the next start finds it, the last
+  page froze or crashed, and the host asks whether to go back one version. It has to stand beforehand: a
+  frozen page writes nothing, and in WebKit neither does its worker.
+- The page says every second that it is alive. After two minutes of silence the worker hangs up.
 
-`test/frozen.mjs` freezes the interface and then the page for four seconds each, in every browser, and
-prints how long each thing had to wait.
+`test/frozen.mjs` freezes the interface and then the page for four seconds each and prints how long each
+thing had to wait. Timers and a simulated call went on in all three browsers, and sound in the two it was
+tried in. These did not:
+
+| While the page is frozen | Chromium 161 | Firefox 162 | WebKit 27.2 |
+| --- | --- | --- | --- |
+| Requests of the worker | go on | wait | wait |
+| WebSocket of the worker | goes on | waits | goes on |
+| Journal | goes on | goes on | waits |
+
+So a real call falls silent in Firefox for as long as the page is stuck. In WebKit it goes on, and its tools
+wait for the journal.
 
 ## What a reviewer found
 

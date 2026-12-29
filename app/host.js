@@ -45,10 +45,8 @@ async function start() {
   $('mode').textContent = token ? '' : '(simulated: no model is used)'
 
   const { recalled } = await agents.call('start', { token, database })
-  const beat = () => agents.tell('beat', { hidden: document.hidden })
-  setInterval(beat, 1000)
-  addEventListener('visibilitychange', beat)
-  addEventListener('pagehide', () => agents.tell('beat', { hidden: true }))
+  setInterval(() => agents.tell('beat'), 1000)
+  const disorder = openMark(`open:${database}`)
 
   let ports = 0
   supervisor = new Supervisor({
@@ -60,7 +58,8 @@ async function start() {
       return () => agents.tell('detach', id)
     },
   })
-  await supervisor.boot()
+  await supervisor.boot(disorder.found ? { goBack } : {})
+  disorder.settled()
   say(supervisor.notice ?? (recalled.length ? `Not sent before the restart: ${recalled.join(' / ')}` : ''))
 
   $('talk').onclick = () => { $('talk').disabled = true; talk().catch(error => say(error.message)).finally(() => { $('talk').disabled = false }) }
@@ -69,6 +68,30 @@ async function start() {
   $('versions').onclick = () => showVersions(supervisor)
   for (const id of ['talk', 'versions']) $(id).disabled = false
 }
+
+/**
+ * A mark that stands while the page is open and seen. One that is found at the start means that the last
+ * page froze or crashed. It is made beforehand, since a frozen page can write nothing, and in some
+ * browsers its worker cannot either.
+ */
+function openMark(name) {
+  const found = localStorage.getItem(name) !== null
+  let settled = !found // until then the old mark stays, also if the user leaves at the question
+  const mark = open => { if (settled) open ? localStorage.setItem(name, '1') : localStorage.removeItem(name) }
+  addEventListener('visibilitychange', () => mark(!document.hidden))
+  addEventListener('pagehide', () => mark(false))
+  addEventListener('pageshow', () => mark(!document.hidden))
+  mark(!document.hidden)
+  return { found, settled() { settled = true; mark(!document.hidden) } }
+}
+
+const goBack = (live, before) => new Promise(resolve => {
+  const dialog = $('disorder')
+  dialog.querySelector('p').textContent = `The last page did not end in order. The interface "${live.note}" may have frozen it. Start it again, or go back to "${before.note}"?`
+  dialog.returnValue = 'again'
+  dialog.onclose = () => resolve(dialog.returnValue === 'back')
+  dialog.showModal()
+})
 
 async function talk() {
   const over = new Promise(resolve => { hungup = resolve })

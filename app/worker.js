@@ -6,7 +6,6 @@ import { serveInterface } from '../src/app/port.js'
 import { PortPlayer } from '../src/host/browser-audio.js'
 import { browserStore } from '../src/host/browser-store.js'
 import { connect } from '../src/host/rpc.js'
-import { PageWatch } from '../src/host/watch.js'
 import { approval, authorized, openai, openRuntime, Player, webSocketLink } from '../src/index.js'
 import { sound } from '../src/providers/scripted-call.js'
 import { crew, demo } from './crew.js'
@@ -17,7 +16,8 @@ const LONELY = 120
 let runtime
 let session = null
 let quiet = 0
-let beat = () => {}
+/** Ticks since the page last said that it is alive. */
+let silent = 0
 const shown = new Map()
 
 function live(token) {
@@ -49,21 +49,12 @@ const page = connect(globalThis, {
       capabilities: { interface: { draft: () => ask('draft'), write: (name, content) => ask('write', { name, content }), apply: note => ask('apply', note) } },
     })
     await setup(runtime)
-    let marked = Promise.resolve() // one after the other, or a late mark would outlive its end
-    const mark = act => { marked = marked.then(act).catch(error => console.error(error)) }
-    const watch = new PageWatch({
-      // During a test it is the tested version that froze the page, and `app:trial` says so.
-      froze: () => mark(async () => { if (!await store.get('app:trial')) await store.set('app:frozen', await store.get('app:live')) }),
-      thawed: () => mark(() => store.delete('app:frozen')),
-    })
-    beat = value => watch.beat(value)
-    setInterval(() => {
-      watch.tick()
-      if (session && watch.silent >= LONELY) session.close('the page did not answer for two minutes')
+    setInterval(() => { // in ticks and not by the clock, so a computer that slept is no silent page
+      if (session && ++silent >= LONELY) session.close('the page did not answer for two minutes')
     }, 1000)
     return { recalled: runtime.recalled }
   },
-  beat: value => beat(value),
+  beat: () => { silent = 0 },
 
   interface: ({ id, port }) => { shown.set(id, serveInterface(runtime, port)) },
   detach: id => { shown.get(id)?.(); shown.delete(id) },

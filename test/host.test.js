@@ -1,5 +1,6 @@
 // What needs a computer and not a page: the folder store and the companion.
 import { appendFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { get } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { companion } from '../companion/handle.js'
@@ -81,11 +82,15 @@ test('the companion lends one request to its own page, and the key to nobody', a
 })
 
 test('the server gives the application and nothing else of the folder', async () => {
-  const { origin, close } = await serve()
+  const { origin, stage, close } = await serve()
   try {
     ok((await (await fetch(`${origin}/`)).text()).includes('<title>szczja</title>'))
     const policy = async path => (await fetch(origin + path)).headers.get('content-security-policy')
     ok((await policy('/app/frame.html')).startsWith('sandbox allow-scripts'), 'another site could run code here')
+    ok((await policy('/app/frame.html')).endsWith(`frame-ancestors ${origin}`))
+    const { port } = new URL(origin)
+    const at = (host, path) => new Promise((resolve, reject) => { get({ host: '127.0.0.1', port, path, headers: { host } }, answer => { answer.resume(); resolve(answer.statusCode) }).on('error', reject) })
+    equal([await at(new URL(stage).host, '/app/frame.html'), await at(new URL(stage).host, '/app/index.html'), await at(new URL(stage).host, '/src/index.js'), await at('evil.example', '/app/frame.html')], [200, 421, 421, 421], 'the second address gives more than the frame')
     ok((await policy('/app/worker.js')).includes("connect-src 'self' wss://api.openai.com"), 'the worker, which has the token, may talk to anyone')
     equal(await policy('/app/index.html'), "frame-ancestors 'none'")
     equal((await fetch(`${origin}/src/index.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8')

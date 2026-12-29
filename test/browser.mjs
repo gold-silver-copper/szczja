@@ -1,15 +1,20 @@
 // BROWSER=chromium|firefox|webkit node test/browser.mjs   It needs Playwright; CI installs it.
-import { mkdir } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import * as playwright from 'playwright'
 import { serve } from '../companion/serve.js'
 
 const name = process.env.BROWSER ?? 'chromium'
 const { origin, close } = await serve()
 // A microphone and a permission that are not real, where the browser has them.
-const browser = await playwright[name].launch({
+const options = {
   chromium: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] },
   firefox: { firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'permissions.default.microphone': 1, 'media.autoplay.default': 0 } },
-}[name])
+}[name] ?? {}
+const browser = await playwright[name].launch(options)
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const must = (holds, why) => { if (!holds) throw new Error(why) }
 let page
 // Some waits of a browser have no limit of their own. This one says after what it stopped.
@@ -113,7 +118,25 @@ try {
   await live.getByText('The page is violet now.').waitFor()
   done('a reload finds everything again')
 
-  // A version that passes its test, goes live and then never comes back from a loop.
+  // A version that passes its test, goes live and then never comes back from a loop. The browser is
+  // killed, as by a user who has had enough, and started again with the same profile.
+  await page.context().close()
+  const home = await mkdtemp(join(tmpdir(), 'szczja-browser-'))
+  const open = async () => {
+    const context = await playwright[name].launchPersistentContext(home, options)
+    page = context.pages()[0] ?? await context.newPage()
+    page.on('pageerror', error => console.log(`  page error: ${error.message}`))
+    await page.goto(`${origin}/app/index.html`)
+    return context
+  }
+  const violet = async (text, times) => {
+    await box.fill(text)
+    await box.press('Enter')
+    await page.locator('#ask').getByRole('button', { name: 'Allow', exact: true }).click()
+    await live.getByText('The page is violet now.').nth(times - 1).waitFor()
+  }
+  await open()
+  await violet('Make it violet', 1)
   await page.evaluate(() => new Promise((resolve, reject) => {
     const opening = indexedDB.open('szczja-simulated')
     opening.onsuccess = () => {
@@ -130,25 +153,28 @@ try {
       values.transaction.onerror = reject
     }
   }))
-  await box.fill('Make it violet again')
-  await box.press('Enter')
-  await page.locator('#ask').getByRole('button', { name: 'Allow', exact: true }).click()
-  await live.getByText('The page is violet now.').nth(1).waitFor()
+  await violet('Make it violet again', 2)
   await box.fill('FREEZE')
-  await box.press('Enter').catch(() => {})
-  await new Promise(resolve => setTimeout(resolve, 9000))
-  const context = page.context()
-  await Promise.race([page.close(), new Promise(resolve => setTimeout(resolve, 5000))])
-  page = await context.newPage()
-  page.on('pageerror', error => console.log(`  page error: ${error.message}`))
-  await page.goto(`${origin}/app/index.html`)
-  await page.getByText('rolled back').waitFor({ timeout: 40000 })
-  console.log(`     ${await page.locator('#said').innerText()}`)
-  await live.getByText('You said: FREEZE').waitFor()
+  await Promise.race([box.press('Enter').catch(() => {}), wait(5000)])
+  await wait(8000)
+  const answers = await Promise.race([page.evaluate(() => true).catch(() => false), wait(2000).then(() => false)])
+  console.log(`     the page around the frozen interface ${answers ? 'still answers' : 'is frozen too'}`)
+  must(spawnSync('pkill', ['-9', '-f', home]).status === 0, 'There was no browser to kill')
+  await wait(2000)
+  const context = await open()
+  await page.locator('#disorder').getByRole('button', { name: 'Go back', exact: true }).click({ timeout: 40000 })
+  await page.getByText('You went back from').waitFor()
+  await live.getByText('FREEZE').first().waitFor()
   await box.fill('Still there?')
   await box.press('Enter')
   await live.getByText('You said: Still there?').waitFor()
-  done('after an interface froze for good, the next start goes back one version and loses nothing')
+  done('after an interface froze for good and the browser was killed, one can go back and nothing said is lost')
+  await page.reload()
+  await live.getByText('You said: Still there?').waitFor()
+  must(!await page.locator('#disorder').isVisible(), 'A page that ended in order was taken for one that did not')
+  done('a page that ended in order asks nothing')
+  await context.close()
+  await rm(home, { recursive: true, force: true })
 } catch (error) {
   console.error(error) // first: a page that hangs gives no picture
   await mkdir('shots', { recursive: true })

@@ -14,20 +14,20 @@ const ROOT = await realpath(fileURLToPath(new URL('..', import.meta.url)))
  * What only a header can say: who may show a page, that an interface is contained however it is
  * opened, and what the worker, which has the token, may talk to.
  */
-const POLICIES = {
-  '/app/frame.html': "sandbox allow-scripts allow-forms; frame-ancestors 'self'",
+const policy = (path, origin) => ({
+  '/app/frame.html': `sandbox allow-scripts allow-forms; frame-ancestors ${origin}`,
   '/app/worker.js': "default-src 'none'; script-src 'self'; connect-src 'self' wss://api.openai.com",
-}
+})[path] ?? "frame-ancestors 'none'"
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' }
 
 /** Files the application is made of. Everything else in the folder is not served. */
-export async function files(path) {
+export async function files(path, origin) {
   if (path === '/') return new Response(null, { status: 302, headers: { location: '/app/index.html' } })
   if (!/^\/(app|src|test)\/[\w./-]+$/.test(path) || path.includes('..')) return
   const file = await realpath(join(ROOT, path)).catch(() => null)
   if (!file?.startsWith(ROOT + sep)) return
   const body = await readFile(file).catch(() => null)
-  return body && new Response(body, { headers: { 'content-type': `${TYPES[extname(file)] ?? 'application/octet-stream'}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': POLICIES[path] ?? "frame-ancestors 'none'" } })
+  return body && new Response(body, { headers: { 'content-type': `${TYPES[extname(file)] ?? 'application/octet-stream'}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': policy(path, origin) } })
 }
 
 /** Serves on 127.0.0.1 alone. Port 0 picks a free one. */
@@ -48,8 +48,9 @@ export async function serve({ port = 0, token = crypto.randomUUID(), upstreams =
   })
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve) })
   const origin = `http://127.0.0.1:${server.address().port}`
-  handle = companion({ origin, token, upstreams, files, fetch })
-  return { origin, token, close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.() }) }
+  const stage = `http://localhost:${server.address().port}`
+  handle = companion({ origin, stage, token, upstreams, files: path => files(path, origin), fetch })
+  return { origin, stage, token, close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.() }) }
 }
 
 if (process.argv[1] && await realpath(process.argv[1]).catch(() => '') === fileURLToPath(import.meta.url)) {

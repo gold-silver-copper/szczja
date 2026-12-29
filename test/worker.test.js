@@ -1,7 +1,6 @@
 // The parts between a page and its worker that need neither.
 import { PortPlayer } from '../src/host/browser-audio.js'
 import { connect } from '../src/host/rpc.js'
-import { PageWatch } from '../src/host/watch.js'
 import { equal, eventually, fails, ok, test, turn } from './harness.js'
 
 test('two sides call each other, and only what the other offers', async () => {
@@ -24,21 +23,6 @@ test('two sides call each other, and only what the other offers', async () => {
   await eventually(() => stopped === 'enough')
   port1.close()
   port2.close()
-})
-
-test('a page is frozen when it is silent, and not when it is hidden', () => {
-  const told = []
-  const watch = new PageWatch({ after: 3, froze: () => told.push('froze'), thawed: () => told.push('thawed') })
-  const ticks = count => { for (let at = 0; at < count; at++) watch.tick() }
-  ticks(2); watch.beat(); ticks(2); watch.beat()
-  equal(told, [])
-  ticks(10)
-  equal([told, watch.silent], [['froze'], 10])
-  watch.beat()
-  equal(told, ['froze', 'thawed'])
-  watch.beat({ hidden: true })
-  ticks(10)
-  equal(told, ['froze', 'thawed'])
 })
 
 test('a player on another thread believes the device about the time, and only for a moment without it', async () => {

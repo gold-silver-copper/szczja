@@ -53,7 +53,7 @@ jobs:
         env: { BROWSER: '${{ matrix.browser }}' }
       - if: always()
         run: node test/frozen.mjs
-        timeout-minutes: 3
+        timeout-minutes: 4
         env: { BROWSER: '${{ matrix.browser }}' }
       - uses: actions/upload-artifact@v4
         if: always()

@@ -49,10 +49,11 @@ export class Supervisor {
   }
 
   /**
-   * Starts the version that was live, or the last one before it that still starts. Whoever watches the
-   * page sets `app:frozen` to the version that froze it, and takes that back if the page goes on.
+   * Starts the version that was live, or the last one before it that still starts. Give `goBack` if the
+   * last page did not end in order: it is asked, with the live version and the one before, whether to
+   * leave the live one out. A page that froze looks like one that crashed, so only the user can tell.
    */
-  boot() {
+  boot({ goBack } = {}) {
     return this.#alone(async () => {
       if (!await this.#store.get('app:live')) await this.#publish(await this.#record('Original', this.#seed, null))
       const trial = await this.#store.get('app:trial')
@@ -60,13 +61,19 @@ export class Supervisor {
         await this.#store.delete('app:trial')
         this.notice = `The change "${trial}" never finished its test: it froze the page, or the page was closed. It did not go live.`
       }
-      const frozen = await this.#store.get('app:frozen')
-      await this.#store.delete('app:frozen')
       let id = await this.#store.get('app:live')
+      const live = await this.#store.get(`app:version:${id}`)
+      // After a test that never finished it is known what happened, and the live version had no part in it.
+      if (goBack && !trial && live?.parent) {
+        const before = await this.#store.get(`app:version:${live.parent}`)
+        if (before && await goBack(live, before)) {
+          this.notice = `You went back from "${live.note}" to "${before.note}".`
+          id = live.parent
+        }
+      }
       while (id) {
         const version = await this.#store.get(`app:version:${id}`)
-        // The first version is started all the same: there is nothing else to go back to.
-        const problem = id === frozen && version?.parent ? 'it froze the page' : version ? await this.#swap(version) : 'its files are gone'
+        const problem = version ? await this.#swap(version) : 'its files are gone'
         if (!problem) {
           if (await this.#store.get('app:live') !== id) await this.#store.set('app:live', id)
           return id
