@@ -1,23 +1,31 @@
 // BROWSER=chromium|firefox|webkit node test/browser.mjs   It needs Playwright; CI installs it.
-import { mkdir } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import * as playwright from 'playwright'
 import { serve } from '../companion/serve.js'
 
 const name = process.env.BROWSER ?? 'chromium'
 const { origin, close } = await serve()
 // A microphone and a permission that are not real, where the browser has them.
-const browser = await playwright[name].launch({
+const options = {
   chromium: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] },
   firefox: { firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'permissions.default.microphone': 1, 'media.autoplay.default': 0 } },
-}[name])
+}[name] ?? {}
+const browser = await playwright[name].launch(options)
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const must = (holds, why) => { if (!holds) throw new Error(why) }
 let page
+/** The interface that is shown and its text box, on whatever page is open now. */
+const live = { locator: what => page.frameLocator('#stage iframe:not(.waiting)').locator(what), getByText: what => page.frameLocator('#stage iframe:not(.waiting)').getByText(what) }
+const box = { fill: text => live.locator('textarea').fill(text), press: key => live.locator('textarea').press(key) }
 // Some waits of a browser have no limit of their own. This one says after what it stopped.
 let last = 'the start'
 const done = what => { last = what; console.log(`ok   ${what}`) }
-const watchdog = setTimeout(() => { console.error(`Stuck after: ${last}`); process.exit(1) }, 180000)
+const watchdog = setTimeout(() => { console.error(`Stuck after: ${last}`); process.exit(1) }, 240000)
 try {
-  page = await browser.newPage()
+  page = await (await browser.newContext()).newPage()
   page.on('console', message => console.log(`  ${message.text()}`))
   page.on('pageerror', error => console.log(`  page error: ${error.message}`))
   await page.goto(`${origin}/test/index.html`)
@@ -27,7 +35,7 @@ try {
 
   if (name !== 'webkit') {
     const { bytes, pieces, loud, heard } = await page.evaluate(async () => {
-      const { microphone, SpeakerPlayer, startSound } = await import('/src/host/browser-audio.js')
+      const { openSound, PortPlayer } = await import('/src/host/browser-audio.js')
       const { PCM_24K } = await import('/src/providers/openai-realtime.js')
       const got = []
       const stage = async (what, work) => {
@@ -37,24 +45,22 @@ try {
       }
       const media = await stage('getUserMedia', navigator.mediaDevices.getUserMedia({ audio: true }))
       for (const track of media.getTracks()) track.stop()
-      const stop = await stage('microphone', microphone(piece => got.push(piece)))
-      const context = new AudioContext()
-      await stage('loudspeaker', startSound(context))
-      const player = new SpeakerPlayer(context)
+      const { mic, speaker, latency, close } = await stage('openSound', openSound())
+      mic.onmessage = ({ data }) => got.push(new Uint8Array(data))
+      const player = new PortPlayer(speaker, latency)
+      await stage('the clock of the loudspeaker', player.ready)
       for (const reply of [1, 2]) player.play({ reply, ms: 1000, data: new Uint8Array(48000), format: PCM_24K })
       await new Promise(resolve => setTimeout(resolve, 1500))
       const heard = [player.stop(1), player.stop(2)]
-      stop()
+      close()
       return { bytes: got[0]?.length, pieces: got.length, heard, loud: got.some(piece => new Int16Array(piece.buffer).some(sample => Math.abs(sample) > 100)) }
     })
     must(bytes === 4800 && pieces >= 5 && pieces <= 20 && loud, `The microphone gave ${pieces} pieces of ${bytes} bytes, ${loud ? 'loud' : 'silent'}`)
-    must(heard[0] === 1000 && heard[1] > 50 && heard[1] < 1000, `The player says ${heard} ms were heard`)
+    must(Math.abs(heard[0] - 1000) < 0.01 && heard[1] > 50 && heard[1] < 1000, `The player says ${heard} ms were heard`)
     done('a fake microphone is read and a loudspeaker says what it played')
   }
 
   await page.goto(`${origin}/app/index.html`)
-  const live = page.frameLocator('#stage iframe:not(.waiting)')
-  const box = live.locator('textarea')
   await box.fill('Paint the fox')
   await box.press('Enter')
   await live.locator('img').first().waitFor()
@@ -112,9 +118,70 @@ try {
   await live.locator('img').first().waitFor()
   await live.getByText('The page is violet now.').waitFor()
   done('a reload finds everything again')
+
+  // A version that passes its test, goes live and then never comes back from a loop. The browser is
+  // killed, as by a user who has had enough, and started again with the same profile.
+  await page.context().close()
+  const home = await mkdtemp(join(tmpdir(), 'szczja-browser-'))
+  const open = async () => {
+    const context = await playwright[name].launchPersistentContext(home, options)
+    page = context.pages()[0] ?? await context.newPage()
+    page.on('pageerror', error => console.log(`  page error: ${error.message}`))
+    await page.goto(`${origin}/app/index.html`)
+    return context
+  }
+  const violet = async (text, times) => {
+    await box.fill(text)
+    await box.press('Enter')
+    await page.locator('#ask').getByRole('button', { name: 'Allow', exact: true }).click()
+    await live.getByText('The page is violet now.').nth(times - 1).waitFor()
+  }
+  await open()
+  await violet('Make it violet', 1)
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const opening = indexedDB.open('szczja-simulated')
+    opening.onsuccess = () => {
+      const values = opening.result.transaction('values', 'readwrite').objectStore('values')
+      const live = values.get('app:live')
+      live.onsuccess = () => {
+        const version = values.get(`app:version:${live.result}`)
+        version.onsuccess = () => {
+          const { 'main.js': main, ...files } = version.result.files
+          values.put({ ...files, 'main.js': main.replace('    view = data.view\n', "    view = data.view\n    while (JSON.stringify(view).includes('FREEZE')) {}\n") }, 'app:draft')
+        }
+      }
+      values.transaction.oncomplete = () => { opening.result.close(); resolve() }
+      values.transaction.onerror = reject
+    }
+  }))
+  await violet('Make it violet again', 2)
+  await box.fill('FREEZE')
+  await Promise.race([box.press('Enter').catch(() => {}), wait(5000)])
+  await wait(8000)
+  const answers = await Promise.race([page.evaluate(() => true).catch(() => false), wait(2000).then(() => false)])
+  console.log(`     the page around the frozen interface ${answers ? 'still answers' : 'is frozen too'}`)
+  must(spawnSync('pkill', ['-9', '-f', home]).status === 0, 'There was no browser to kill')
+  await wait(2000)
+  const context = await open()
+  await page.locator('#disorder').getByRole('button', { name: 'Go back', exact: true }).click({ timeout: 40000 })
+  await page.getByText('You went back from').waitFor()
+  // Where the worker could still write, the message is in the conversation. Where not, it is given back.
+  const said = await page.locator('#said').innerText()
+  console.log(`     ${said}`)
+  if (!said.includes('FREEZE')) await live.getByText('FREEZE').first().waitFor()
+  await box.fill('Still there?')
+  await box.press('Enter')
+  await live.getByText('You said: Still there?').waitFor()
+  done('after an interface froze for good and the browser was killed, one can go back and nothing said is lost')
+  await page.reload()
+  await live.getByText('You said: Still there?').waitFor()
+  must(!await page.locator('#disorder').isVisible(), 'A page that ended in order was taken for one that did not')
+  done('a page that ended in order asks nothing')
+  await context.close()
+  await rm(home, { recursive: true, force: true })
 } catch (error) {
   console.error(error) // first: a page that hangs gives no picture
   await mkdir('shots', { recursive: true })
   await page?.screenshot({ path: `shots/${name}-failed.png`, timeout: 10000 }).catch(() => {})
   process.exitCode = 1
-} finally { clearTimeout(watchdog); await browser.close(); await close() }
+} finally { clearTimeout(watchdog); await browser.close(); await close(); process.exit() } // a browser that is left would keep this alive

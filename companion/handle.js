@@ -6,6 +6,9 @@
  *   GET /...                        what `files(path)` returns
  *   POST /x/<upstream>/<path>       one allowed request, with the credential added
  *
+ * `stage` is a second origin that gives `/app/frame.html` and nothing else. To a browser it is another
+ * site, so it may run the interface in a process of its own.
+ *
  * A caller needs the token and must be a page of `origin`. The token reaches the page in the fragment
  * of its address, which no server and no log sees. An interface in its sandboxed frame has the origin
  * `null` and is refused. Another program of the same user could still read the token.
@@ -13,11 +16,12 @@
 const LIMIT = 32 * 1024 * 1024
 const PASSED = ['content-type', 'accept', 'anthropic-version']
 
-export function companion({ origin, token, upstreams, files = async () => undefined, fetch = globalThis.fetch }) {
+export function companion({ origin, stage, token, upstreams, files = async () => undefined, fetch = globalThis.fetch }) {
   const no = (status, message) => Response.json({ error: { message } }, { status })
   return async request => {
     const url = new URL(request.url)
-    if (url.origin !== origin) return no(421, 'This address is not served here') // a name someone pointed at this machine
+    const framed = url.origin === stage && request.method === 'GET' && url.pathname === '/app/frame.html'
+    if (url.origin !== origin && !framed) return no(421, 'This address is not served here') // a name someone pointed at this machine
     if (!url.pathname.startsWith('/x/')) {
       if (request.method !== 'GET') return no(405, 'Only GET')
       return await files(decodeURIComponent(url.pathname)) ?? no(404, 'There is no such file')

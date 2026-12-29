@@ -4,14 +4,19 @@
  * and stops where its reply is cut.
  *
  * A session needs `play({ reply, ms, data, format })`, `heard(reply)` and `stop(reply)`, both in
- * milliseconds. This one keeps the times and makes no sound; an audio device extends it.
+ * milliseconds. This one keeps the times and makes no sound; an audio device extends it. `lead` is how
+ * long before its time a device must be told of a sound.
  */
 export class Player {
   #sounds = []
-  constructor(now) { this.now = now }
+  #lead
+  constructor(now, lead = 0) {
+    this.now = now
+    this.#lead = lead
+  }
 
   play({ reply, ms, ...rest }) {
-    const start = Math.max(this.now(), this.#sounds.at(-1)?.end ?? 0)
+    const start = Math.max(this.now() + this.#lead, this.#sounds.at(-1)?.end ?? 0)
     const sound = { ...rest, reply, start, end: start + ms }
     this.#sounds.push(sound)
     this.started(sound)

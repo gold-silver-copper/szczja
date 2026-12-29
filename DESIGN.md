@@ -66,6 +66,38 @@ catalogues, background work, footprints finer than read or write.
 - An account need not have the model a tape was recorded with, and a refusal for that looks like any
   other. A test of a refusal has to read the reason.
 
+## The page and its worker
+
+`app/worker.js` holds the runtime, the journal, the calls and the token. The page holds what only a page
+can: the frames, the sound devices and the user's answers. The runtime did not change for it.
+
+- An interface talks to the worker through a port of its own. The page's channel is another one, so an
+  interface cannot answer an approval, start a call or change a version.
+- The worker's policy, sent as a header, lets it reach its own origin and OpenAI and nothing else.
+- Sound goes between the worker and the audio thread. The audio thread tells the time, so `heard` stays
+  true while the page is stuck.
+- A mark in the page's storage stands while the page is open and seen. If the next start finds it, the last
+  page froze or crashed, and the host asks whether to go back one version. It has to stand beforehand: a
+  frozen page writes nothing, and in WebKit neither does its worker.
+- The page says every second that it is alive. After two minutes of silence the worker hangs up.
+
+`test/frozen.mjs` freezes the interface and then the page for four seconds each and prints how long each
+thing had to wait. Timers and a simulated call went on in all three browsers, and sound in the two it was
+tried in. These did not:
+
+| While the page is frozen | Chromium 161 | Firefox 162 | WebKit 27.2 |
+| --- | --- | --- | --- |
+| Requests of the worker | go on | wait | wait |
+| WebSocket of the worker | goes on | waits | goes on |
+| Journal | goes on | goes on | waits |
+
+An interface that freezes takes the page with it, unless it runs in a process of its own. The companion
+therefore serves the frame from `localhost` and the page from `127.0.0.1`, which are two sites. Measured with
+Firefox's own setting for isolation, which Playwright turns off: with one address everything of the
+page waited 4 seconds, with two nothing waited more than 0.12. The Chromium and WebKit of the test keep both
+in one process either way. In Chromium nothing of the worker waits. In WebKit a call goes on, and its tools
+wait for the journal.
+
 ## What a reviewer found
 
 An independent reading, before and after the first green run, found thirteen defects that no test
@@ -73,10 +105,17 @@ noticed, and one test that could not fail. The worst: `frame.html` trusted whoev
 another website could have run code in the application's own origin. It now refuses to start unless it
 is sandboxed, and the companion says so in a header. Each defect that can be tested has a test.
 
+## Firefox and `outputLatency`
+
+Firefox before 164 can lock its page for ever on Linux when asked for `AudioContext.outputLatency` while sound
+starts ([bug 2087988](https://bugzilla.mozilla.org/show_bug.cgi?id=2087988)). In CI, sound code that asked hung in 23
+of 112 trials and the same without the question in 0 of 56, so those versions are not asked. What was heard
+is overstated there by the device's delay.
+
 ## Known gaps
 
-- **A frozen interface can freeze the host** in a browser that runs both on one thread, and with it
-  the call. The runtime would have to move to a worker; its port already allows that. It has not been done.
+- **A frozen page cannot hang up or answer.** Its call goes on in the worker, but the buttons are the page's.
+  The call ends by itself after two minutes. What else stops with the page in which browser is below.
 - **The frame's network is closed to fetch, sockets, navigation and pictures, but perhaps not to WebRTC.** The
   constructor is removed and the policy blocks it where a browser knows how, yet an empty frame inside the
   frame may bring it back. A hostile interface could send out what it is shown. It is shown no key.

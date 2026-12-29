@@ -68,6 +68,31 @@ test('a live version that no longer starts gives way to the one before', async (
   await next.close()
 })
 
+test('after a page that ended in disorder the user says whether to go back, unless a test explains it', async () => {
+  const first = await app()
+  const original = await first.supervisor.boot({ goBack: () => { throw new Error('there is nothing to go back to') } })
+  await first.supervisor.write('main.js', `${GOOD}\nscreen.second = true`)
+  const second = await first.supervisor.apply('second')
+  await first.close()
+  const start = async goBack => {
+    const next = await app({ store: first.store })
+    const id = await next.supervisor.boot({ goBack })
+    equal(next.stage.frames.length, 1, 'the version that was left out was started')
+    const { notice } = next.supervisor
+    await next.close()
+    return { id, notice }
+  }
+  const asked = []
+  equal((await start((...versions) => { asked.push(versions.map(({ note }) => note)); return false })).id, second)
+  await first.store.set('app:trial', 'third')
+  equal((await start(() => { throw new Error('it was asked') })).id, second)
+  const { id, notice } = await start((...versions) => { asked.push(versions.map(({ note }) => note)); return true })
+  equal(id, original)
+  ok(notice.includes('went back from "second"'))
+  equal(asked, [['second', 'Original'], ['second', 'Original']])
+  equal((await start()).id, original, 'it did not stay')
+})
+
 test('a test that never finished is told at the next start', async () => {
   const { store, supervisor, close } = await app()
   await store.set('app:trial', 'endless loop')

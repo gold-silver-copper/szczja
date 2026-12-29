@@ -48,8 +48,12 @@ export class Supervisor {
     return run
   }
 
-  /** Starts the version that was live, or the last one before it that still starts. */
-  boot() {
+  /**
+   * Starts the version that was live, or the last one before it that still starts. Give `goBack` if the
+   * last page did not end in order: it is asked, with the live version and the one before, whether to
+   * leave the live one out. A page that froze looks like one that crashed, so only the user can tell.
+   */
+  boot({ goBack } = {}) {
     return this.#alone(async () => {
       if (!await this.#store.get('app:live')) await this.#publish(await this.#record('Original', this.#seed, null))
       const trial = await this.#store.get('app:trial')
@@ -58,6 +62,15 @@ export class Supervisor {
         this.notice = `The change "${trial}" never finished its test: it froze the page, or the page was closed. It did not go live.`
       }
       let id = await this.#store.get('app:live')
+      const live = await this.#store.get(`app:version:${id}`)
+      // After a test that never finished it is known what happened, and the live version had no part in it.
+      if (goBack && !trial && live?.parent) {
+        const before = await this.#store.get(`app:version:${live.parent}`)
+        if (before && await goBack(live, before)) {
+          this.notice = `You went back from "${live.note}" to "${before.note}".`
+          id = live.parent
+        }
+      }
       while (id) {
         const version = await this.#store.get(`app:version:${id}`)
         const problem = version ? await this.#swap(version) : 'its files are gone'

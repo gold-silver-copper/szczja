@@ -49,7 +49,11 @@ jobs:
           pactl load-module module-null-sink sink_name=nowhere
           pactl set-default-sink nowhere
       - run: node test/browser.mjs
-        timeout-minutes: 5
+        timeout-minutes: 6
+        env: { BROWSER: '${{ matrix.browser }}' }
+      - if: always()
+        run: node test/frozen.mjs
+        timeout-minutes: 4
         env: { BROWSER: '${{ matrix.browser }}' }
       - uses: actions/upload-artifact@v4
         if: always()
