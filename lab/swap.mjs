@@ -14,6 +14,7 @@ if (candidate === 'pure') patch('test/agent.test.js', [
   ['    const state = fold(before)', '    let state = fold(before)'],
   ['for (const fact of after) judge(state, fact)()', 'for (const fact of after) state = evolve(state, fact)'],
 ])
+if (['fixed', 'derived'].includes(candidate)) { }
 if (candidate === 'lanes') patch('test/agent.test.js', [
   ['for (const fact of after) judge(state, fact)()', 'after.forEach((fact, at) => judge(state, fact = after[at] = { ...fact, n: state.n + 1 })())'],
   ["(await store.read('journal:main')).at(-1)", "(await store.read('journal:main:main')).at(-1)"],

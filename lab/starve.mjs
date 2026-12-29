@@ -3,7 +3,7 @@
  *   node lab/starve.mjs            starts every run in a process of its own and watches it from outside
  * Sources: `ready`, an iterator that never waits, and `http`, a real response of another process read with
  * fetch and the real decoder, as fast as it comes and in large chunks. Each lasts SECONDS.
- * Ways: `none`, `micro` (await a resolved promise after each piece) and `host` (a real task once 8 ms went by).
+ * Ways: `none`, `micro` (await a resolved promise after each piece) and `port`, `timer`, `immediate`: a task of the host once 8 ms went by, got in three ways.
  */
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -22,7 +22,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const channel = new MessageChannel()
 const resting = []
 channel.port1.onmessage = () => resting.shift()()
-const hostTask = () => new Promise(resolve => { resting.push(resolve); channel.port2.postMessage(0) })
+const viaPort = () => new Promise(resolve => { resting.push(resolve); channel.port2.postMessage(0) })
+const HOST = { port: viaPort, timer: () => new Promise(resolve => setTimeout(resolve, 0)), immediate: () => new Promise(resolve => setImmediate(resolve)) }
 
 const event = JSON.stringify({ choices: [{ delta: { content: 'word ' } }] })
 if (role === 'server') {
@@ -57,7 +58,7 @@ if (role === 'server') {
       pieces++
       yield piece
       if (way === 'micro') await null
-      if (way === 'host' && performance.now() - since > SLICE_MS) { await hostTask(); since = performance.now() }
+      if (HOST[way] && performance.now() - since > SLICE_MS) { await HOST[way](); since = performance.now() }
     }
   } } }
   const runtime = await openRuntime({ store: memoryStore(), models: { eager, calm: scripted({ chat: async () => { await wait(5); return 'ok' } }).model('c') } })
@@ -91,7 +92,7 @@ if (role === 'server') {
   process.exit()
 } else {
   const rows = {}
-  for (let trial = 1; trial <= 3; trial++) for (const source of ['ready', 'http']) for (const way of ['none', 'micro', 'host']) {
+  for (let trial = 1; trial <= 3; trial++) for (const source of ['ready', 'http']) for (const way of ['none', 'port', 'timer', 'immediate']) {
     const run = start('run', source, way)
     let said = ''
     run.stdout.on('data', data => { said += data })

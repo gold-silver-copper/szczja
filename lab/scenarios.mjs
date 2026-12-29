@@ -8,10 +8,12 @@ import { sound } from '../src/providers/scripted-call.js'
 import { openRuntime as baseline } from '../src/agent/runtime.js'
 import { openRuntime as lanes } from './lanes/runtime.js'
 import { openRuntime as pure } from './pure/runtime.js'
+import { openRuntime as fixed } from './fixed/runtime.js'
+import { openRuntime as derived } from './derived/runtime.js'
 import { placed } from './placed.js'
 
 const [, , kernel, only] = process.argv
-const KERNELS = { baseline, pure, lanes, shared: options => lanes({ ...options, journals: 'shared' }) }
+const KERNELS = { baseline, pure, fixed, derived, lanes, shared: options => lanes({ ...options, journals: 'shared' }) }
 const open = KERNELS[kernel]
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const never = () => new Promise(() => {})
@@ -115,6 +117,7 @@ const SCENARIOS = {
     held.open()
     await runtime.idle('A')
     must(ran.length === 1, `it ran ${ran.length} times`)
+    session.close(); await session.closed; await wait(5)
     must(others === 'done', 'SAFE, BUT NOT ISOLATED: C waited for the append of A')
     await lawful(runtime)
   },
@@ -217,6 +220,44 @@ const SCENARIOS = {
     }
     must(opened > 60, `only ${opened} were opened`)
     console.log(`     ${opened} openings of ${cuts.length} crashes, at most ${Math.max(...cuts.map(({ flying }) => flying.length))} writes in flight`)
+  },
+
+  async '30 an unfamiliar wish: carry on after any crash, doing no write twice'() {
+    if (kernel !== 'derived') throw new Error('not offered: a turn cannot be entered in the middle')
+    const cuts = []
+    const kept = memoryStore()
+    const writes = []
+    const ledger = []
+    const tracked = { ...kept, append: async (log, fact) => { await kept.append(log, fact); writes.push([log, fact]); cuts.push({ facts: writes.length, ran: ledger.length }) } }
+    const provider = scripted({ async chat({ messages }) {
+      await wait(1)
+      const done = messages.filter(({ role }) => role === 'tool').length
+      return done < 2 ? { calls: [{ name: 'write', args: { id: `${done}a` } }, { name: 'write', args: { id: `${done}b` } }] } : `done after ${done}`
+    } })
+    const make = (store, note, carryOn) => open({ store, carryOn, models: { m: provider.model('m') }, tools: [tool('write', async ({ id }) => { note(id); await wait(1); return `wrote ${id}` })] })
+    const runtime = await make(tracked, id => ledger.push(id), false)
+    await runtime.agent('A', { model: 'm', tools: ['write'] })
+    await runtime.send('A', 'go')
+    await runtime.idle('A')
+    await runtime.close()
+    let resumed = 0
+    for (const { facts, ran } of cuts) {
+      const disk = memoryStore()
+      for (const write of writes.slice(0, facts)) await disk.append(...write)
+      const after = ledger.slice(0, ran)
+      const one = await make(disk, id => after.push(id), true)
+      if (one.view().agents.length) {
+        await one.idle('A')
+        must(new Set(after).size === after.length, `cut ${facts}: written twice: ${after}`)
+        const had = writes.slice(0, facts).some(([, { type }]) => type === 'message')
+        if (had) must(textOf(one.messages('A').at(-1)).startsWith('done after'), `cut ${facts}: it did not finish: ${JSON.stringify(one.messages('A').at(-1)).slice(0, 200)}`)
+        if (had) resumed++
+      }
+      const broken = judgeJournal(placed(await one.facts()))
+      must(!broken.length, `cut ${facts}: ${JSON.stringify(broken[0])}`)
+      await one.close()
+    }
+    console.log(`     carried on from ${resumed} of ${cuts.length} crashes`)
   },
 
   async '22 who looks and listens at one moment misses nothing'() {
