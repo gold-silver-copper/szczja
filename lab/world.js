@@ -4,7 +4,8 @@
  */
 import { appendFileSync } from 'node:fs'
 import { interfaceTools, supervise } from '../src/app/supervisor.js'
-import { serveInterface } from '../src/app/port.js'
+import { serveInterface as serveEach } from '../src/app/port.js'
+import { serveInterface as serveCalm } from './port.js'
 import { openRuntime as baseline } from '../src/agent/runtime.js'
 import { directoryStore } from '../src/host/node-store.js'
 import { callsOf, memoryStore, Player, scripted, textOf } from '../src/index.js'
@@ -19,7 +20,7 @@ const never = () => new Promise(() => {})
 /** Who does what. The rest are ordinary. */
 export const ROLES = { loop: 'a0', wait: 'a1', disk: 'a2', voice: 'a3', ui: 'a4' }
 
-export async function world({ kernel, iso, folder, shard = 'main', names, faults, locked = true }) {
+export async function world({ kernel, iso, view = 'calm', folder, shard = 'main', names, faults, locked = true }) {
   const disk = await directoryStore(folder)
   let active = false
   const store = {
@@ -91,7 +92,7 @@ export async function world({ kernel, iso, folder, shard = 'main', names, faults
   }
   async function ui() {
     const stage = fakeStage()
-    const app = await supervise({ store: memoryStore(), stage, seed: { 'main.js': GOOD }, serve: port => serveInterface(runtime, port), startMs: 1500, answerMs: 1500 })
+    const app = await supervise({ store: memoryStore(), stage, seed: { 'main.js': GOOD }, serve: port => (view === 'each' ? serveEach : serveCalm)(runtime, port), startMs: 1500, answerMs: 1500 })
     while (running) {
       try {
         await app.write('main.js', `${GOOD}\n// ${++serial}`)
@@ -107,7 +108,7 @@ export async function world({ kernel, iso, folder, shard = 'main', names, faults
     start() {
       for (const name of names) {
         if (name === ROLES.voice) voice(name).catch(error => { errors[name] = error.message })
-        else if (name === ROLES.ui) { ui().catch(error => { errors.ui = error.message }); ordinary(name) } else ordinary(name)
+        else if (name === ROLES.ui) { if (view !== 'none') ui().catch(error => { errors.ui = error.message }); ordinary(name) } else ordinary(name)
       }
     },
     /** From here on the planted faults are real. */

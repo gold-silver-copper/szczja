@@ -76,7 +76,8 @@ const KERNELS = ['baseline', 'baseline+iso', 'shared', 'lanes', 'lanes+iso', 'sh
 const FAULTS = ['none', 'loop', 'wait', 'fail', 'stall', 'loop+wait+fail', 'loop+wait+stall']
 const plan = only ? [only.split(' ')] : [
   ...FAULTS.flatMap(faults => KERNELS.map(kernel => [kernel, faults])),
-  ['shards100', 'none'], ['shards100', 'loop+wait+fail'], ['baseline', 'none', 10], ['lanes', 'none', 10], ['baseline', 'none', 400], ['lanes', 'none', 400],
+...['each', 'noui'].flatMap(view => ['baseline', 'lanes', 'shards8'].map(kernel => [`${kernel}+${view}`, 'none'])),
+  ...['baseline', 'lanes', 'shards8'].map(kernel => [kernel, 'none', 400]),
 ]
 const results = []
 for (const [kernel, faults, agents] of plan) {
