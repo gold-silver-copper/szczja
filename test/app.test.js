@@ -128,3 +128,31 @@ test('an interface can ask only for what the port has, as the user and nobody el
   port2.close()
   await close()
 })
+
+test('many facts are few views, the last is right, and no piece comes before the view it belongs to', async () => {
+  const told = []
+  const views = () => told.filter(({ name }) => name === 'view')
+  // It says nothing before a view shows that it was asked, so its pieces have a place.
+  const provider = scripted({ chat: () => 'one two three', pause: () => eventually(() => views().at(-1).value.agents[0].open.some(({ kind }) => kind === 'chat')) })
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('m') } })
+  await runtime.agent('main', { model: 'main' })
+  const { port1, port2 } = new MessageChannel()
+  port2.onmessage = ({ data }) => told.push(data)
+  const detach = serveInterface(runtime, port1)
+  for (let at = 0; at < 200; at++) await runtime.send('main', `${at}`, { mode: 'inform' })
+  await eventually(() => views().at(-1)?.value.agents[0].waiting.length === 200)
+  ok(views().length < 50, `${views().length} views`)
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  await eventually(() => views().at(-1).value.n === runtime.view().n)
+  equal(views().at(-1).value, runtime.view())
+  let open = []
+  for (const { name, value } of told) {
+    if (name === 'view') open = value.agents[0].open.map(({ n }) => n)
+    else ok(open.includes(value.effect), 'a piece came before its view')
+  }
+  ok(told.some(({ name }) => name === 'delta'))
+  detach()
+  port2.close()
+  await runtime.close()
+})

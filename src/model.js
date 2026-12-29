@@ -2,6 +2,7 @@ import { Artifacts } from './artifacts.js'
 import { Partial } from './content.js'
 import { RigError } from './errors.js'
 import { memoryStore } from './store.js'
+import { breather } from './time.js'
 
 /**
  * A provider is a set of operations, each a function `(request, { signal, artifacts })`.
@@ -46,7 +47,9 @@ export async function* stream(model, request, options) {
   options?.signal?.throwIfAborted()
   const origin = { provider: model.provider, model: model.name }
   const partial = new Partial()
+  const breathe = breather()
   for await (const event of run({ ...request, model: model.name }, context(model, options))) {
+    await breathe(options?.signal)
     options?.signal?.throwIfAborted()
     if (event.type === 'delta') partial.add(event)
     if (event.type !== 'end') { yield event; continue }

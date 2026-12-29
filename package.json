@@ -10,6 +10,7 @@
     "./node-store": "./src/host/node-store.js",
     "./browser-store": "./src/host/browser-store.js",
     "./browser-audio": "./src/host/browser-audio.js",
+    "./worker-tool": "./src/host/worker-tool.js",
     "./app": "./src/app/supervisor.js",
     "./app/frame-stage": "./src/app/frame-stage.js",
     "./app/port": "./src/app/port.js",
