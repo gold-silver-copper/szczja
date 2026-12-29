@@ -66,13 +66,23 @@ catalogues, background work, footprints finer than read or write.
 - An account need not have the model a tape was recorded with, and a refusal for that looks like any
   other. A test of a refusal has to read the reason.
 
+## What a reviewer found
+
+An independent reading, before and after the first green run, found thirteen defects that no test
+noticed, and one test that could not fail. The worst: `frame.html` trusted whoever embedded it, so
+another website could have run code in the application's own origin. It now refuses to start unless it
+is sandboxed, and the companion says so in a header. Each defect that can be tested has a test.
+
 ## Known gaps
 
 - **A frozen interface can freeze the host** in a browser that runs both on one thread, and with it
   the call. The runtime would have to move to a worker; its port already allows that. It has not been done.
+- **The frame's network is closed to fetch, sockets, navigation and pictures, but perhaps not to WebRTC.** The
+  constructor is removed and the policy blocks it where a browser knows how, yet an empty frame inside the
+  frame may bring it back. A hostile interface could send out what it is shown. It is shown no key.
 - An interface can speak in the user's name. It can send what the user did not type.
 - Tools and plugins run in the runtime's realm. Grants keep honest code honest and contain nothing.
 - One client of one Realtime dialect. No WebRTC, no Gemini Live, no GPT Live.
 - Speech is returned whole, not streamed. Tool arguments are not checked against their schema.
 - A long history is sent whole: there is no compaction.
-- The browser microphone and loudspeaker have never been run.
+- Sound in the browser was run with fake devices only, and not in WebKit.

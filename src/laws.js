@@ -45,6 +45,7 @@ export function judgeVoice(events) {
       calls.add(id)
     } else if (type === 'reply.settled') {
       if (reply.open || reply.settled) say(at, 'reply-closes', 'a reply settled twice or before its end')
+      if (reply.cut !== (event.status === 'cut')) say(at, 'cut-is-honest', `a reply settled as ${event.status}`)
       reply.settled = true
     } else if (type === 'ended') {
       ended = true
@@ -74,9 +75,10 @@ export function judgeJournal(facts, { whole = true } = {}) {
       highest = Math.max(highest, effect)
       if (turn !== undefined && turns.get(turn)?.open !== true) say(at, 'nothing-after-the-end', `effect ${effect} belongs to turn ${turn}, which is not open`)
       if (fact.at !== undefined && turn !== undefined && count(slots, `${fact.reply}/${fact.at}`) > 1) say(at, 'one-result-per-call', `call ${fact.at} of reply ${fact.reply} was taken twice`)
-      effects.set(effect, { open: type === 'effect.started', turn, writes: fact.writes })
+      const group = turn ?? (fact.voice && `voice ${fact.voice.id}`)
+      effects.set(effect, { open: type === 'effect.started', turn, group, writes: fact.writes })
       if (type === 'effect.started' && fact.kind === 'tool') for (const [other, one] of effects) {
-        if (other !== effect && one.open && one.tool && one.turn === turn && turn !== undefined && (one.writes || fact.writes)) say(at, 'writes-are-alone', `effect ${effect} ran beside ${other}`)
+        if (other !== effect && one.open && one.tool && group !== undefined && one.group === group && (one.writes || fact.writes)) say(at, 'writes-are-alone', `effect ${effect} ran beside ${other}`)
       }
       effects.get(effect).tool = fact.kind === 'tool'
     } else if (type === 'effect.settled') {

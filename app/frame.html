@@ -1,13 +1,14 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: data:; font-src data:; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: data:; font-src data:; form-action 'none'; base-uri 'none'; webrtc 'block'">
 <meta name="viewport" content="width=device-width">
 <title>Interface</title>
 <body>
 <script>
 // Starts one version of the interface. Its modules import each other as 'app/<file>', and it finds
 // `host`, the port to the runtime, and `ready()`, to be called once it can be used.
-addEventListener('message', async event => {
+// It starts nothing where it was not sandboxed: another site could open this page too.
+if (self.origin === 'null') addEventListener('message', async event => {
   if (event.source !== parent) return
   const { files } = event.data
   const [host, control] = event.ports
@@ -31,6 +32,7 @@ addEventListener('message', async event => {
     answer(true)
   }
 
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) delete globalThis[name] // no policy covers these everywhere
   const imports = {}
   for (const [name, content] of Object.entries(files)) {
     if (name.endsWith('.css')) document.head.append(Object.assign(document.createElement('style'), { textContent: content }))

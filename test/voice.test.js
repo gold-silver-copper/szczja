@@ -1,7 +1,7 @@
 import { toBase64 } from '../src/bytes.js'
 import { realtime } from '../src/providers/openai-realtime.js'
 import { sound } from '../src/providers/scripted-call.js'
-import { judgeVoice, Player, scripted, talk, VoiceCore } from '../src/index.js'
+import { judgeJournal, judgeVoice, memoryStore, openRuntime, Player, scripted, talk, VoiceCore } from '../src/index.js'
 import { equal, fails, fixture, ok, test, turn } from './harness.js'
 
 /** Speaks and listens to a call in steps of 100 ms of its own time. */
@@ -80,6 +80,7 @@ test('sound that was all made and is still playing is cut too, and nothing is ca
   await pump(1500)
   equal(of('reply.cut').length, 1)
   equal(of('truncated').length, 1)
+  equal(of('reply.settled')[0].status, 'cut', 'it was all made, and not all heard')
   equal(of('error'), [], 'a cancel of nothing is refused')
   session.close()
   equal(judgeVoice(events), [])
@@ -152,6 +153,89 @@ test('a call that ends at any moment closes all it opened', async () => {
     session.close()
     equal(judgeVoice(events), [], `ended at ${at} ms`)
   }
+})
+
+/** A core that is told the provider's events one by one, in any order one likes. */
+function bench() {
+  const time = { now: 0 }
+  const core = new VoiceCore({ wire: realtime(), setup: {}, player: new Player(() => time.now) })
+  const sent = []
+  const events = []
+  const take = ({ frames, events: told }) => { sent.push(...frames.map(frame => JSON.parse(frame))); events.push(...told) }
+  const tell = (type, fields) => take(core.frame(JSON.stringify({ type, ...fields })))
+  const count = type => sent.filter(frame => frame.type === type).length
+  const reply = { begins: id => tell('response.created', { response: { id } }), ends: (id, status = 'completed') => tell('response.done', { response: { id, status } }) }
+  tell('session.created')
+  tell('session.updated')
+  return { time, core, sent, events, take, tell, count, reply }
+}
+
+test('what is said between a request and its reply is asked for after it', () => {
+  const { core, take, count, reply } = bench()
+  take(core.say('a'))
+  take(core.say('b'))
+  equal(count('response.create'), 1)
+  reply.begins('r1')
+  reply.ends('r1')
+  equal(count('response.create'), 2)
+  reply.begins('r2')
+  reply.ends('r2')
+  equal(count('response.create'), 2)
+})
+
+test('a request that met the provider\'s own reply is made again after it, and other errors change nothing', () => {
+  const { core, sent, events, take, tell, count, reply } = bench()
+  take(core.say('a'))
+  tell('error', { error: { code: 'other', message: 'something else' } })
+  take(core.say('b'))
+  equal(count('response.create'), 1, 'an error about something else let a second request out')
+  const { event_id } = sent.findLast(({ type }) => type === 'response.create')
+  reply.begins('own')
+  tell('error', { error: { code: 'conversation_already_has_active_response', message: 'busy', event_id } })
+  equal(count('response.create'), 1)
+  reply.ends('own')
+  equal(count('response.create'), 2)
+  equal(events.filter(({ type }) => type === 'error').length, 1)
+})
+
+test('sound that comes after its reply was cut is not played, and the provider forgets it', () => {
+  const { core, sent, events, take, tell, reply } = bench()
+  reply.begins('r')
+  take(core.interrupt())
+  tell('response.output_audio.delta', { response_id: 'r', item_id: 'i', delta: toBase64(new Uint8Array(4800)) })
+  reply.ends('r', 'cancelled')
+  equal(events.filter(({ type }) => type === 'audio'), [])
+  equal(sent.filter(({ type }) => type === 'conversation.item.truncate').map(({ item_id, audio_end_ms }) => [item_id, audio_end_ms]), [['i', 0]])
+  take(core.end('bye'))
+  equal(judgeVoice(events), [])
+})
+
+test('writes asked for in one spoken reply run one by one, and a stop reaches them and not the call', async () => {
+  const time = { now: 0 }
+  const order = []
+  let stuck
+  const provider = scripted({ voice: [{ hears: 'Do it.', calls: [{ name: 'one' }, { name: 'two' }], then: { says: 'Done: {result}', ms: 200 } }, { hears: 'More.', calls: [{ name: 'hang' }], then: { says: 'So: {result}', ms: 200 } }] })
+  const write = (name, run) => ({ name, description: name, parameters: {}, run })
+  const runtime = await openRuntime({
+    store: memoryStore(), models: { voice: provider.model('v') },
+    tools: [write('one', async () => { order.push('1+'); await turn(); await turn(); order.push('1-') }), write('two', () => { order.push('2') }), write('hang', () => { stuck = true; return new Promise(() => {}) })],
+  })
+  await runtime.agent('main', { voice: 'voice', tools: ['one', 'two', 'hang'] })
+  const session = await runtime.talk('main', { player: new Player(() => time.now) })
+  const events = []
+  session.listen(event => events.push(event))
+  await session.ready
+  const until = async test => { for (let at = 0; at < 100 && !test(); at++) await pump(session, time, 100); ok(test()) }
+  await pump(session, time, 300, true)
+  await until(() => events.some(({ type, text }) => type === 'reply.settled' && text.startsWith('Done')))
+  equal(order, ['1+', '1-', '2'])
+  await pump(session, time, 300, true)
+  await until(() => stuck)
+  await runtime.stop('main')
+  await until(() => events.some(({ type, text }) => type === 'reply.settled' && text.includes('It was stopped')))
+  session.close()
+  await runtime.close()
+  equal(judgeJournal(await runtime.facts()), [])
 })
 
 test('what waits behind a reply that is cut moves up', () => {

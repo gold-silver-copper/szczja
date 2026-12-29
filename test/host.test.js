@@ -84,6 +84,9 @@ test('the server gives the application and nothing else of the folder', async ()
   const { origin, close } = await serve()
   try {
     ok((await (await fetch(`${origin}/`)).text()).includes('<title>szczja</title>'))
+    const policy = async path => (await fetch(origin + path)).headers.get('content-security-policy')
+    ok((await policy('/app/frame.html')).startsWith('sandbox allow-scripts'), 'another site could run code here')
+    equal(await policy('/app/index.html'), "frame-ancestors 'none'")
     equal((await fetch(`${origin}/src/index.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8')
     for (const path of ['/package.json', '/.git/config', '/app/%2e%2e/package.json', '/companion/serve.js', '/app/nothing.js']) equal((await fetch(origin + path)).status, 404, path)
   } finally { await close() }

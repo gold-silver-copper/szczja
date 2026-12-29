@@ -179,14 +179,19 @@ class Runtime {
     this.#agent(name)
     const below = [...this.#state.agents.keys()].filter(one => isBelow(this.#state, one, name))
     const work = below.map(one => this.#running.get(one)).filter(Boolean)
+    const calls = below.map(one => this.#calls.get(one)).filter(call => call?.work)
     const waiting = below.flatMap(one => this.#agent(one).waiting.filter(({ by }) => by === 'user').map(({ id, message }) => ({ agent: one, id, message })))
     for (const { controller } of work) controller.abort(stopped(why))
+    for (const call of calls) { // its tools stop and the call goes on
+      call.tools.abort(stopped(why))
+      call.tools = new AbortController()
+    }
     const back = []
     for (const { agent, id, message } of waiting) {
       const fact = await this.#emit(state => state.agents.get(agent).waiting.some(one => one.id === id) ? { type: 'message.recalled', agent, id } : null)
       if (fact) back.push(textOf(message))
     }
-    await Promise.all(work.map(({ promise }) => promise))
+    await Promise.all([...work.map(({ promise }) => promise), ...calls.flatMap(({ work }) => [...work])])
     return back
   }
 
@@ -205,16 +210,16 @@ class Runtime {
     const controller = new AbortController()
     const work = { controller }
     this.#running.set(name, work)
-    work.promise = this.#turn(name, controller.signal).catch(error => { if (!this.#broken) { console.error(error); return 'failed' } }).then(how => {
+    work.promise = this.#turn(name, controller.signal, last => { work.last = last }).catch(error => { if (!this.#broken) { console.error(error); return 'failed' } }).then(how => {
       this.#running.delete(name)
-      // After a stop only the user starts work again: what other agents sent waits for that.
-      if (how !== 'stopped' || this.#agent(name).waiting.some(({ by, mode }) => by === 'user' && mode !== 'inform')) this.#wake(name)
+      // What other agents had sent before a stop starts nothing by itself. What came since does.
+      if (how !== 'stopped' || this.#agent(name).waiting.some(({ id, by, mode }) => mode !== 'inform' && (by === 'user' || id > work.last))) this.#wake(name)
     })
   }
 
   // --- the turn
 
-  async #turn(name, signal) {
+  async #turn(name, signal, ends) {
     const { turn } = await this.#emit(state => ({ type: 'turn.started', agent: name, turn: state.turn + 1 }))
     let how
     let why
@@ -241,7 +246,7 @@ class Runtime {
     }
     while (this.#under.get(turn)?.size) await Promise.allSettled(this.#under.get(turn))
     this.#under.delete(turn)
-    await this.#emit({ type: 'turn.ended', agent: name, turn, how, why })
+    await this.#emit(state => { ends(state.message); return { type: 'turn.ended', agent: name, turn, how, why } })
     return how
   }
 
@@ -301,7 +306,7 @@ class Runtime {
     const missing = (tool?.needs ?? []).filter(grant => !isGranted(this.#state, agent, grant))
     const refuse = !tool ? `There is no tool ${name}.` : error ?? (missing.length ? `${agent} was not granted ${missing.join(', ')}.` : undefined)
     return this.#effect({
-      agent, turn, reply, at, voice, kind: 'tool', name, signal, refuse,
+      agent, turn, reply, at, voice, kind: 'tool', name, signal, refuse, needs: tool?.needs,
       writes: tool?.writes ?? true, input: { args: args ?? {} },
       run: async ({ args }, { effect, signal }) => {
         const over = new AbortController()
@@ -342,14 +347,14 @@ class Runtime {
   async #operation({ agent, turn, parent, kind, model, request, signal }) {
     if (['chat', 'voice', 'tool'].includes(kind)) throw new RigError('unsupported', `${kind} is not a single operation`)
     const { outcome } = await this.#effect({
-      agent, turn, parent, kind, name: model, writes: false, signal, input: request,
+      agent, turn, parent, kind, name: model, writes: false, signal, input: request, needs: [`model:${model}`],
       run: (input, { signal }) => callModel(this.#model(model), kind, input, { signal, artifacts: this.artifacts }),
     })
     if (!outcome.ok) throw new RigError(outcome.error.code, outcome.error.message, outcome.error)
     return outcome.value
   }
 
-  /** Runs one operation for `agent` outside any turn, such as to fill its memory. */
+  /** Runs one operation for `agent` outside any turn, such as to fill its memory. It needs the grant too. */
   call(agent, kind, { model, ...request }, { signal = new AbortController().signal } = {}) {
     return this.#operation({ agent, kind, model, request, signal })
   }
@@ -364,12 +369,13 @@ class Runtime {
       if (type === 'broken') done({ how: 'failed', why: message })
       if (type !== 'fact') return
       if (fact.type === 'message.taken' && fact.id === id) turn = fact.turn
-      if (fact.type === 'turn.ended' && fact.turn === turn) done(fact)
+      if (fact.type === 'turn.ended' && fact.agent === child && (fact.turn === turn || (id && !turn && fact.how === 'stopped'))) done(fact)
     })
     try {
       // The id is known before the message can be taken: taking it is a later fact.
       const sent = await this.#emit(state => ({ type: 'message.accepted', agent: child, id: id = state.message + 1, mode: 'join', by, message: { role: 'user', parts: parts(message) } }))
       id = sent.id
+      signal.throwIfAborted() // stopped while it was written: the child must not begin
       this.#wake(child)
       const { how, why } = await until(signal, over)
       if (how !== 'answered') throw new RigError('agent', `${child} gave no answer: ${why}`)
@@ -380,7 +386,11 @@ class Runtime {
         text: textOf(replies.at(-1).message),
         artifacts: replies.flatMap(({ results }) => results.flatMap(outcome => outcome.ok ? artifactsOf(outcome.value) : [])),
       }
-    } finally { unwatch() }
+    } finally {
+      unwatch()
+      // Nobody waits for the answer any more, so it is not asked for.
+      if (id && !turn) await this.#emit(state => state.agents.get(child).waiting.some(one => one.id === id) ? { type: 'message.recalled', agent: child, id } : null).catch(() => {})
+    }
   }
 
   // --- the one path of every effect
@@ -396,7 +406,7 @@ class Runtime {
     return run
   }
 
-  async #follow({ agent, turn, reply, at, voice, parent, kind, name, writes, input, signal, refuse, seal, run }) {
+  async #follow({ agent, turn, reply, at, voice, parent, kind, name, writes, needs = [], input, signal, refuse, seal, run }) {
     signal.throwIfAborted()
     const about = { agent, turn, reply, at, voice, parent, kind, name, writes }
     const context = {
@@ -439,16 +449,23 @@ class Runtime {
       if (decided) break
     }
     signal.throwIfAborted()
+    const no = message => ({ ok: false, ran: 'no', error: { code: 'refused', message } })
+    const refusal = (state, by, outcome) => ({ type: 'effect.refused', ...about, effect: state.effect + 1, input: given, by, outcome })
     if (decided) {
-      const outcome = decided.answer !== undefined
-        ? { ok: true, value: kind === 'tool' ? parts(decided.answer) : decided.answer }
-        : { ok: false, ran: 'no', error: { code: 'refused', message: decided.reason } }
-      const { effect } = await this.#emit(state => ({ type: 'effect.refused', ...about, effect: state.effect + 1, input: given, by: decided.by, outcome }))
+      const outcome = decided.answer !== undefined ? { ok: true, value: kind === 'tool' ? parts(decided.answer) : decided.answer } : no(decided.reason)
+      const { effect } = await this.#emit(state => refusal(state, decided.by, outcome))
       return { effect, outcome }
     }
 
     // It counts as begun once that is written down, so a crash can never hide that it ran.
-    const { effect } = await this.#emit(async state => ({ type: 'effect.started', ...about, effect: state.effect + 1, input: given, ...await seal?.(given) }))
+    // A gate may have taken long, so the grants are looked at in the same step.
+    const begun = await this.#emit(async state => {
+      const missing = needs.filter(grant => !isGranted(state, agent, grant))
+      if (missing.length) return refusal(state, 'kernel', no(`${agent} is not granted ${missing.join(', ')}.`))
+      return { type: 'effect.started', ...about, effect: state.effect + 1, input: given, ...await seal?.(given) }
+    })
+    const { effect } = begun
+    if (begun.type === 'effect.refused') return { effect, outcome: begun.outcome }
     let kept
     let outcome
     try {
@@ -505,7 +522,9 @@ class Runtime {
       const opened = this.#emit(state => ({ type: 'voice.opened', agent: name, voice: state.facts + 1, model: spec.voice })).then(fact => { voice = fact.voice })
       let order = opened.catch(() => {})
       const write = work => { order = order.then(work).catch(error => { if (!this.#broken) console.error(error) }) }
-      const working = new Set()
+      const working = held.work = new Set()
+      held.tools = new AbortController()
+      let lastWrite = Promise.resolve()
       const spoken = inOrder()
       controller.signal.addEventListener('abort', () => session.close(controller.signal.reason?.message), { once: true })
       session.listen(event => {
@@ -514,11 +533,17 @@ class Runtime {
         for (const fact of spoken(event)) write(() => this.#emit({ ...fact, agent: name }))
         if (type === 'call') {
           const asked = { parts: [{ type: 'call', id: event.call, name: event.name, args: event.args ?? '' }] }
-          const run = order.then(() => this.#tool({ agent: name, voice: { id: voice, reply, call: event.call }, name: event.name, signal: controller.signal, ...readArgs(asked, 0) }))
-            .then(({ outcome }) => session.answer(reply, event.call, said(outcome)))
-            .catch(error => { if (!controller.signal.aborted && !this.#broken) console.error(error) })
+          const writes = this.#tools.get(event.name)?.writes ?? true
+          const before = writes ? Promise.all(working) : lastWrite // as in a turn, and none of these rejects
+          const signal = AbortSignal.any([controller.signal, held.tools.signal])
+          const run = order.then(() => before)
+            .then(() => this.#tool({ agent: name, voice: { id: voice, reply, call: event.call }, name: event.name, signal, ...readArgs(asked, 0) }))
+            .then(({ outcome }) => said(outcome), error => `It did not run: ${error.message}`)
+            .then(output => session.answer(reply, event.call, output))
+            .catch(() => {}) // the call is over, and the journal has the outcome
             .finally(() => working.delete(run))
           working.add(run)
+          if (writes) lastWrite = run
         }
         if (type === 'ended') controller.abort(stopped('the call ended'))
       })

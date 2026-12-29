@@ -39,7 +39,7 @@ export function scriptedCall(link, turns, { pace = 4 } = {}) {
 
   const id = kind => `${kind}_${++ids}`
   const send = (type, fields) => link.send(JSON.stringify({ type, event_id: id('event'), ...fields }))
-  const refuse = (code, message) => send('error', { error: { type: 'invalid_request_error', code, message } })
+  const refuse = (code, message, event_id) => send('error', { error: { type: 'invalid_request_error', code, message, event_id } })
 
   function respond(plan) {
     active = { id: id('resp'), item: id('item'), left: plan.says ? plan.ms ?? plan.says.length * 60 : 0, plan, sent: 0, output: [] }
@@ -117,7 +117,7 @@ export function scriptedCall(link, turns, { pace = 4 } = {}) {
           else if (event.item.role === 'user') turn = { then: { says: `You wrote: ${event.item.content[0].text}` } }
           return
         case 'response.create': {
-          if (active) return refuse('conversation_already_has_active_response', 'Conversation already has an active response in progress')
+          if (active) return refuse('conversation_already_has_active_response', 'Conversation already has an active response in progress', event.event_id)
           const { says = 'I have nothing to add.', ms } = turn?.then ?? {}
           return respond({ says: says.replace('{result}', () => results.join(' ')), ms })
         }

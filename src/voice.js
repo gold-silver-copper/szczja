@@ -61,7 +61,11 @@ export class VoiceCore {
   #take(fact) {
     if (fact.type === 'hello') return void this.#frames.push(...this.#wire.setup(this.#setup))
     if (fact.type === 'error') {
-      this.#asked = false // a refused request for a reply must not silence the call for good
+      if (fact.about === 'ask') this.#asked = false // or a refusal would silence the call for good
+      if (fact.busy) { // the provider began a reply of its own first: ask again after it
+        this.#owed = true
+        return this.#ask()
+      }
       this.#tell('error', { message: fact.message, code: fact.code })
       if (fact.fatal) this.#end(fact.message)
       return
@@ -92,18 +96,20 @@ export class VoiceCore {
         if (reply) break
         const next = { n: this.#replies.length + 1, key: fact.key, open: true, cut: null, status: null, bytes: 0, items: [], calls: new Map(), text: '', forget: false, settled: false }
         this.#replies.push(next)
-        this.#asked = false
-        this.#owed = false
+        // What came to be owed after the request for this reply is not answered by it.
+        if (this.#asked) this.#asked = false
+        else this.#owed = false
         this.#tell('reply.started', { reply: next.n })
         break
       }
       case 'audio': {
-        if (!reply?.open || reply.cut) break
+        if (!reply?.open) break
         let item = reply.items.find(({ id }) => id === fact.item)
         if (!item) reply.items.push(item = { id: fact.item, at: reply.bytes, bytes: 0 })
         const at = this.#ms(reply.bytes)
         reply.bytes += fact.bytes.length
         item.bytes += fact.bytes.length
+        if (reply.cut) break // nobody hears it, and the provider must be told so
         const ms = this.#ms(reply.bytes) - at
         this.#player.play({ reply: reply.n, at, ms, data: fact.bytes, format: this.#wire.output })
         this.#tell('audio', { reply: reply.n, at, ms })
@@ -176,7 +182,7 @@ export class VoiceCore {
       if (reply.settled || (!this.#over && (reply.open || this.#unheard(reply)))) continue
       reply.settled = true
       const of = this.#ms(reply.bytes)
-      this.#tell('reply.settled', { reply: reply.n, text: reply.text, status: reply.status, heard: reply.cut ? reply.cut.ms : Math.min(of, this.#player.heard(reply.n)), of })
+      this.#tell('reply.settled', { reply: reply.n, text: reply.text, status: reply.cut ? 'cut' : reply.status, heard: reply.cut ? reply.cut.ms : Math.min(of, this.#player.heard(reply.n)), of })
     }
   }
 

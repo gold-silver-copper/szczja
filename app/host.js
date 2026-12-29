@@ -12,8 +12,10 @@ import { crew, demo } from './crew.js'
 const $ = id => document.getElementById(id)
 const say = text => { $('said').textContent = text }
 
-const token = new URLSearchParams(location.hash.slice(1)).get('token')
-history.replaceState(null, '', location.pathname + location.search) // the token stays in this scope
+// Kept for a reload of this tab. The interface has another origin and cannot read it.
+const token = new URLSearchParams(location.hash.slice(1)).get('token') ?? sessionStorage.getItem('token')
+if (token) sessionStorage.setItem('token', token)
+history.replaceState(null, '', location.pathname + location.search)
 
 function live() {
   const lend = authorized(fetch.bind(globalThis), location.origin, { 'x-rig-token': token })
@@ -44,7 +46,7 @@ const allow = (effect, signal) => asking = asking.catch(() => {}).then(() => new
 async function start() {
   const files = ['main.js', 'draw.js', 'style.css']
   const seed = Object.fromEntries(await Promise.all(files.map(async name => [name, await (await fetch(`seed/${name}`)).text()])))
-  const store = await browserStore('szczja')
+  const store = await browserStore(token ? 'szczja' : 'szczja-simulated') // made-up answers never join a real conversation
   const provider = token ? live() : demo()
   $('mode').textContent = token ? '' : '(simulated: no model is used)'
 
@@ -76,11 +78,11 @@ function shown(session) {
 
 async function talk(runtime) {
   $('speak').hidden = true
-  const context = new AudioContext({ sampleRate: 24000 })
+  const context = new AudioContext()
   let quiet
   try {
     const session = await runtime.talk('lead', { player: new SpeakerPlayer(context) })
-    quiet = await microphone(context, bytes => session.mic(bytes)).catch(error => { session.close('there is no microphone'); throw error })
+    quiet = await microphone(bytes => session.mic(bytes)).catch(error => { session.close('there is no microphone'); throw error })
     await shown(session)
   } finally { quiet?.(); await context.close() }
 }

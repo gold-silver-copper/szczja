@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { ANTHROPIC, companion, OPENAI } from './handle.js'
 
 const ROOT = await realpath(fileURLToPath(new URL('..', import.meta.url)))
+/** What only a header can say: who may show a page, and that an interface is contained however it is opened. */
+const policy = path => path === '/app/frame.html' ? "sandbox allow-scripts allow-forms; frame-ancestors 'self'" : "frame-ancestors 'none'"
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' }
 
 /** Files the application is made of. Everything else in the folder is not served. */
@@ -19,7 +21,7 @@ export async function files(path) {
   const file = await realpath(join(ROOT, path)).catch(() => null)
   if (!file?.startsWith(ROOT + sep)) return
   const body = await readFile(file).catch(() => null)
-  return body && new Response(body, { headers: { 'content-type': `${TYPES[extname(file)] ?? 'application/octet-stream'}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
+  return body && new Response(body, { headers: { 'content-type': `${TYPES[extname(file)] ?? 'application/octet-stream'}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': policy(path) } })
 }
 
 /** Serves on 127.0.0.1 alone. Port 0 picks a free one. */

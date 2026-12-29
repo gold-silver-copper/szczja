@@ -209,7 +209,7 @@ test('a review can hide a secret from the model and the journal, and one that fa
 test('nothing is reached without a grant, and a child gets no more than its parent', async () => {
   let got
   const { runtime } = await open({
-    chat: inTurn(asks('use', 'sneak'), 'ok'), capabilities: { disk: 'the disk' },
+    chat: ({ messages }) => messages.at(-1).role === 'tool' ? 'ok' : asks('use', 'sneak'), capabilities: { disk: 'the disk' },
     tools: [tool('use', () => { got = 'used' }, { needs: ['disk'] }), tool('sneak', (_, { capability }) => { got = capability('disk') })],
   })
   await runtime.send('main', 'go')
@@ -220,10 +220,77 @@ test('nothing is reached without a grant, and a child gets no more than its pare
   await fails(runtime.agent('child', { model: 'main', grants: ['disk'], parent: 'main' }), 'fact')
   await runtime.agent('main', { model: 'main', tools: ['use'], grants: ['disk'] })
   await runtime.agent('child', { model: 'main', tools: ['use'], grants: ['disk'], parent: 'main' })
+  await runtime.send('child', 'go')
+  await runtime.idle('child')
+  equal(got, 'used')
+  got = undefined
   await runtime.agent('main', { model: 'main', grants: [] })
   await runtime.send('child', 'go')
   await runtime.idle('child')
   equal(got, undefined, 'a grant outlived its parent\'s')
+})
+
+test('a grant taken away while a gate waits is gone when the tool would start', async () => {
+  let allow
+  let ran = false
+  const { runtime, facts } = await open({
+    chat: ({ messages }) => messages.at(-1).role === 'tool' ? 'ok' : asks('use'), spec: { grants: ['disk'] },
+    tools: [tool('use', () => { ran = true }, { needs: ['disk'] })],
+    plugins: [approval({ when: ({ kind }) => kind === 'tool', ask: () => new Promise(resolve => { allow = resolve }) })],
+  })
+  await runtime.send('main', 'go')
+  await eventually(() => allow)
+  await runtime.agent('main', { model: 'main', tools: ['use'], grants: [] })
+  allow(true)
+  await runtime.idle('main')
+  ok(!ran)
+  equal((await facts()).find(({ type }) => type === 'effect.refused').by, 'kernel')
+  await fails(runtime.call('main', 'embed', { model: 'art', input: ['x'] }), 'refused')
+})
+
+test('a stop that comes while an agent is being asked keeps it from starting', async () => {
+  const store = memoryStore()
+  let held
+  const slow = { ...store, append: async (log, fact) => { if (fact.type === 'message.accepted' && fact.by === 'main') await new Promise(resolve => { held = resolve }); return store.append(log, fact) } }
+  let ran = false
+  const { runtime, facts } = await open({
+    store: slow, chat: ({ system }) => asks(system === 'child' ? 'work' : 'ask'), spec: { system: 'parent', tools: ['ask'] },
+    tools: [tool('ask', (_, { ask }) => ask('child', 'work')), tool('work', () => { ran = true })],
+  })
+  await runtime.agent('child', { model: 'main', system: 'child', tools: ['work'], parent: 'main' })
+  await runtime.send('main', 'go')
+  await eventually(() => held)
+  const stopped = runtime.stop('main')
+  held()
+  await stopped
+  for (let at = 0; at < 20; at++) await turn()
+  ok(!ran)
+  equal((await facts()).filter(({ type }) => type === 'turn.started').length, 1)
+  ok((await facts()).some(({ type, agent }) => type === 'message.recalled' && agent === 'child'))
+})
+
+test('an agent that is stopped before it took a question does not leave the one who asked waiting', async () => {
+  let busy
+  const { runtime, facts } = await open({
+    chat: ({ system, messages }) => system === 'child' ? asks('wait') : messages.at(-1).role === 'tool' ? textOf(messages.at(-1).results[0]) : asks('ask'), spec: { system: 'parent', tools: ['ask'] },
+    tools: [tool('ask', (_, { ask }) => ask('child', 'work')), tool('wait', () => { busy = true; return never() })],
+  })
+  await runtime.agent('child', { model: 'main', system: 'child', tools: ['wait'], parent: 'main' })
+  await runtime.send('child', 'be busy')
+  await eventually(() => busy)
+  await runtime.send('main', 'go')
+  await eventually(async () => (await facts()).some(({ type, by }) => type === 'message.accepted' && by === 'main'))
+  await runtime.stop('child')
+  await runtime.idle('main')
+  ok(textOf(runtime.messages('main').at(-1)).includes('gave no answer'))
+  equal(judgeJournal(await facts()), [])
+})
+
+test('what a tool returns is never taken for a part it is not', async () => {
+  const { runtime } = await open({ chat: inTurn(asks('list'), 'ok'), tools: [tool('list', () => [{ type: 'dir', name: 'src' }, { type: 'image', artifact: null }, { type: 'text' }])] })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(runtime.messages('main')[2].results[0].parts.map(({ type }) => type), ['text', 'text', 'text'])
 })
 
 test('a busy provider is asked again only if it said nothing yet and that can help', async () => {

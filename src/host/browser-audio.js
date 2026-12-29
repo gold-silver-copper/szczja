@@ -19,13 +19,20 @@ export class SpeakerPlayer extends Player {
   stopped(sound) { sound.node?.stop() }
 }
 
-/** Sends the microphone to `use(bytes)` in pieces of 100 ms, PCM at the context's rate. Returns a stop. */
-export async function microphone(context, use) {
+/** Sends the microphone to `use(bytes)` in pieces of 100 ms, PCM at `rate`. Returns a function that ends it. */
+export async function microphone(use, { rate = 24000 } = {}) {
   const media = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
-  await context.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url))
-  const source = context.createMediaStreamSource(media)
-  const worklet = new AudioWorkletNode(context, 'rig-mic', { numberOfOutputs: 0 })
-  worklet.port.onmessage = ({ data }) => use(new Uint8Array(data))
-  source.connect(worklet)
-  return () => { source.disconnect(); worklet.port.close(); for (const track of media.getTracks()) track.stop() }
+  const context = new AudioContext() // at the device's rate: not every browser takes a microphone at another
+  const stop = () => {
+    for (const track of media.getTracks()) track.stop()
+    return context.close()
+  }
+  try {
+    await context.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url))
+    const worklet = new AudioWorkletNode(context, 'rig-mic', { numberOfOutputs: 0, processorOptions: { rate } })
+    worklet.port.onmessage = ({ data }) => use(new Uint8Array(data))
+    context.createMediaStreamSource(media).connect(worklet)
+    await context.resume()
+    return stop
+  } catch (error) { await stop(); throw error }
 }

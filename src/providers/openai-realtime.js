@@ -9,6 +9,7 @@ export const PCM_24K = { media: 'audio/pcm', rate: 24000, ms: bytes => bytes / 4
  */
 export function realtime() {
   const frame = (type, fields) => JSON.stringify({ type, ...fields })
+  let asked = 0
   const item = item => frame('conversation.item.create', { item })
   const detection = ({ extra }) => extra?.audio?.input?.turn_detection
   return {
@@ -40,7 +41,7 @@ export function realtime() {
     audio: bytes => frame('input_audio_buffer.append', { audio: toBase64(bytes) }),
     text: text => item({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }),
     result: (call_id, output) => item({ type: 'function_call_output', call_id, output }),
-    ask: () => frame('response.create'),
+    ask: () => frame('response.create', { event_id: `ask-${++asked}` }),
     cancel: response_id => frame('response.cancel', { response_id }),
     truncate: (item_id, audio_end_ms) => frame('conversation.item.truncate', { item_id, content_index: 0, audio_end_ms }),
 
@@ -72,7 +73,10 @@ export function realtime() {
           }]
         }
         case 'conversation.item.truncated': return [{ type: 'truncated', item: item_id, ms: event.audio_end_ms }]
-        case 'error': return [{ type: 'error', message: event.error?.message ?? 'The provider refused a request', code: event.error?.code, fatal: event.error?.code === 'session_expired' }]
+        case 'error': return [{
+          type: 'error', message: event.error?.message ?? 'The provider refused a request', code: event.error?.code, fatal: event.error?.code === 'session_expired',
+          ...event.error?.event_id?.startsWith('ask-') && { about: 'ask', busy: event.error.code === 'conversation_already_has_active_response' },
+        }]
         default: return []
       }
     },

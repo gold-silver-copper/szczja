@@ -68,7 +68,7 @@ OPENAI_API_KEY=... node companion/serve.js   # real
 ```
 
 Two agents, a call, and an interface that an agent can rewrite while both go on. The interface runs in
-a frame that reaches nothing but a port. The companion is optional and small: it holds the key and
+a sandboxed frame that is given a port and no key; `DESIGN.md` says what that does not cover. The companion is optional and small: it holds the key and
 passes on a short list of requests.
 
 ## What is real

@@ -13,13 +13,15 @@ export const text = value => ({ type: 'text', text: String(value) })
 
 const isRef = value => typeof value?.id === 'string' && typeof value.media === 'string'
 
+/** Anything as a part. What is no part, whatever it calls itself, becomes its JSON. */
 export function part(value) {
   if (typeof value === 'string') return text(value)
   if (isRef(value)) {
     const family = value.media.split('/')[0]
     return { type: ['image', 'audio', 'video'].includes(family) ? family : 'file', artifact: value }
   }
-  if (typeof value?.type === 'string') return value
+  if (value?.type === 'text' && typeof value.text === 'string') return value
+  if (['image', 'audio', 'video', 'file'].includes(value?.type) && isRef(value.artifact)) return value
   return text(JSON.stringify(value) ?? String(value))
 }
 
