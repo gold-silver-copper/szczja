@@ -428,8 +428,16 @@ test('a stop reaches an operation outside a turn, and closing waits for nothing 
 
 test('closing leaves nothing open, whatever is sent or dialled at the same moment', async () => {
   let dialled
+  let hungUp = 0
   const provider = scripted({ chat: () => 'ok' })
-  const slow = { ...provider.model('v'), ops: { voice: (setup, context) => new Promise(resolve => { dialled = () => resolve(provider.model('v').ops.voice(setup, context)) }) } }
+  const slow = { ...provider.model('v'), ops: { voice: (setup, context) => new Promise(resolve => {
+    dialled = async () => {
+      const { signal, ...rest } = context // one that does not know how to be stopped
+      const session = await provider.model('v').ops.voice(setup, rest)
+      session.closed.then(() => { hungUp++ })
+      resolve(session)
+    }
+  }) } }
   const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main'), voice: slow } })
   await runtime.agent('main', { model: 'main', voice: 'voice' })
   const call = fails(runtime.talk('main'))
@@ -440,14 +448,76 @@ test('closing leaves nothing open, whatever is sent or dialled at the same momen
   dialled()
   await call
   await sent
-  await closed
-  equal(await runtime.close(), undefined, 'closing twice')
+  equal([await closed, await runtime.close()], [['just before'], ['just before']], 'what was sent is lost')
+  equal(hungUp, 1, 'the call was left open')
   equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('a call that is open is closed with the runtime, also if a listener closes it once more', async () => {
+  const provider = scripted()
+  const deaf = { ...provider.model('v'), ops: { voice: (setup, { signal, ...context }) => provider.model('v').ops.voice(setup, context) } }
+  let released = 0
+  const store = memoryStore()
+  const runtime = await openRuntime({ store: { ...store, lock: async name => { const release = await store.lock(name); return async () => { released++; await release() } } }, models: { voice: deaf } })
+  await runtime.agent('main', { voice: 'voice' })
+  const session = await runtime.talk('main')
+  session.listen(({ type }) => { if (type === 'ended') runtime.close() })
+  await session.ready
+  await runtime.close()
+  equal(released, 1)
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('what a plugin leaves running ends with its hook', async () => {
+  const provider = scripted({ chat: () => 'ok' })
+  const art = { ...provider.model('art'), ops: { image: never } }
+  const leaves = (kind, call) => { if (kind === 'chat') call('image', { model: 'art' }).catch(() => {}) }
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main'), art }, plugins: [{ name: 'p', prepare: ({ kind }, { call }) => leaves(kind, call), review: ({ kind }, _, { call }) => leaves(kind, call) }] })
+  await runtime.agent('main', { model: 'main', grants: ['model:art'] })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(ends(await runtime.facts()), ['answered'])
+  equal(judgeJournal(await runtime.facts()), [])
+  await runtime.close()
+})
+
+test('a question that comes while an agent is being stopped is answered after it', async () => {
+  let reviewing
+  let first = true
+  const { runtime, facts } = await open({
+    chat: ({ system, messages }) => system === 'child' ? first ? asks('wait') : 'the answer' : messages.at(-1).role === 'tool' ? textOf(messages.at(-1).results[0]) : asks('ask'), spec: { system: 'parent', tools: ['ask'] },
+    tools: [tool('ask', (_, { ask }) => ask('child', 'work').then(({ text }) => text)), tool('wait', never)],
+    plugins: [{ name: 'slow', review: ({ kind, name }) => kind === 'tool' && name === 'wait' ? new Promise(resolve => { reviewing = resolve }) : undefined }],
+  })
+  await runtime.agent('child', { model: 'main', system: 'child', tools: ['wait'], parent: 'main' })
+  await runtime.send('child', 'be busy')
+  await eventually(async () => (await facts()).some(({ name }) => name === 'wait'))
+  const stopped = runtime.stop('child')
+  await eventually(() => reviewing)
+  first = false
+  await runtime.send('main', 'go')
+  await eventually(async () => (await facts()).some(({ type, by }) => type === 'message' && by === 'main'))
+  reviewing()
+  await stopped
+  await runtime.idle('main')
+  equal(textOf(runtime.messages('main').at(-1)), 'the answer')
+})
+
+test('a grant that is gone is gone for an answer from a cache too, and nobody is above themselves', async () => {
+  let answer
+  const { runtime } = await open({ chat: () => 'ok', spec: { grants: ['model:art'] }, plugins: [{ name: 'cache', gate: ({ kind }) => kind === 'image' ? new Promise(resolve => { answer = () => resolve({ answer: { images: [] } }) }) : undefined }] })
+  const asked = fails(runtime.call('main', 'image', { model: 'art' }), 'refused')
+  await eventually(() => answer)
+  await runtime.agent('main', { model: 'main' })
+  answer()
+  await asked
+  await fails(runtime.agent('a', { parent: 'a' }), 'fact')
 })
 
 test('an outcome that is none is held back, wherever it comes from', async () => {
   for (const plugin of [
     { name: 'p', review: ({ kind }) => kind === 'chat' ? { ok: true, value: { message: { parts: {} } } } : undefined },
+    { name: 'p', review: ({ kind }) => kind === 'chat' ? { ok: true, value: { message: { parts: [null], stop: {} } } } : undefined },
     { name: 'p', gate: ({ kind }) => kind === 'chat' ? { answer: 'a text' } : undefined },
   ]) {
     const { runtime, facts } = await open({ chat: () => 'ok', plugins: [plugin] })

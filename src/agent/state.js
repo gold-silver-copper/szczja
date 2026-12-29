@@ -23,12 +23,14 @@ export const newState = () => ({ n: 0, agents: new Map(), open: new Map(), saved
 
 const must = (holds, why) => { if (!holds) throw new RigError('fact', why) }
 
+const areParts = value => Array.isArray(value) && value.every(part => typeof part?.type === 'string' && (part.type !== 'call' || typeof part.args === 'string'))
+
 /** Returns `outcome`, or throws unless a span of this kind can have it, whoever made it. */
 export function judgeOutcome(kind, outcome) {
   const { ok, value, error } = outcome
   must(ok === true || (ok === false && typeof error?.message === 'string'), 'That is no outcome')
-  if (ok && kind === 'tool') must(Array.isArray(value), 'A tool gives parts')
-  if (kind === 'chat' && (ok || value)) must(Array.isArray(value?.message?.parts), 'A model gives a message')
+  if (ok && kind === 'tool') must(areParts(value), 'A tool gives parts')
+  if (kind === 'chat' && (ok || value)) must(areParts(value?.message?.parts) && value.message.stop, 'A model gives a message')
   return outcome
 }
 
@@ -88,7 +90,8 @@ const RULES = {
   *agent(state, { agent: name, spec }) {
     const old = state.agents.get(name)
     if (old) must(old.spec.parent === spec.parent, 'An agent keeps its parent')
-    const more = spec.parent ? spec.grants.filter(grant => !agentOf(state, spec.parent).spec.grants.includes(grant)) : []
+    const parent = spec.parent && agentOf(state, spec.parent) // it is there first, so no agent is above itself
+    const more = parent ? spec.grants.filter(grant => !parent.spec.grants.includes(grant)) : []
     must(!more.length, `${spec.parent} cannot grant what it does not have: ${more.join(', ')}`)
     yield
     if (old) old.spec = spec
@@ -199,11 +202,11 @@ export const isBelow = (state, name, ancestor) => [...upwards(state, name)].some
 /** Whether an agent may use `grant` now. A grant taken from a parent is gone below it too. */
 export const isGranted = (state, name, grant) => state.agents.has(name) && [...upwards(state, name)].every(({ spec }) => spec.grants.includes(grant))
 
-/** Whether a message that waits may start a turn. What an agent sent before a stop waits for the user. */
-function starts({ log }, { n, mode, by }) {
+/** Whether a message that waits may start a turn. What an agent sent before a stop waits, unless it waits for the answer. */
+function starts({ log }, { n, mode, by, asker }) {
   const last = log.findLast(({ kind }) => kind === 'ended')
   const stopped = ['stopped', 'interrupted'].includes(last?.outcome.error?.code)
-  return mode !== 'inform' && (by === 'user' || !stopped || n > last.n)
+  return mode !== 'inform' && (by === 'user' || asker !== undefined || !stopped || n > last.n)
 }
 export const wakes = (state, name) => !openOf(state, name, 'turn') && agentOf(state, name).waiting.some(message => starts(agentOf(state, name), message))
 

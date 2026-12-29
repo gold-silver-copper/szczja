@@ -1,4 +1,3 @@
-import { canonical } from '../bytes.js'
 import { RigError } from '../errors.js'
 import { call } from '../model.js'
 import { openRuntime } from '../agent/runtime.js'
@@ -88,7 +87,7 @@ export async function supervise({ store, stage, seed, serve, goBack, startMs = 8
       let failure
       trial.failed.then(problem => { failure = problem })
       if (!await inTime(trial.type(typed))) throw new Error('there was no text box to type a message in')
-      for (const end = Date.now() + answerMs; Date.now() < end; await sleep(30)) {
+      for (const end = performance.now() + answerMs; performance.now() < end; await sleep(30)) {
         if (failure) throw new Error(failure)
         // The word was on the page before, so the new answer is told by its count.
         if ((await inTime(trial.text())).split(word).length > 2 && arrived) return
@@ -133,7 +132,7 @@ export async function supervise({ store, stage, seed, serve, goBack, startMs = 8
     /** Tests the draft, and if it passes puts it live as a new version. Throws what was wrong with it. */
     apply: note => alone(async () => {
       const files = draft()
-      if (canonical(files) === canonical(app.versions[app.live].files)) throw new RigError('app', 'Nothing has changed')
+      if (JSON.stringify(files) === JSON.stringify(app.versions[app.live].files)) throw new RigError('app', 'Nothing has changed')
       const version = { note: String(note || 'Untitled change').slice(0, 120), time: Date.now(), files, parent: app.live }
       await save({ trial: version.note })
       try {

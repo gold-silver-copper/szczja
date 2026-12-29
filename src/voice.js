@@ -58,6 +58,7 @@ export class VoiceCore {
   }
 
   #take(fact) {
+    if (fact.type === 'ended') return this.#end(fact.why)
     if (fact.type === 'hello') return void this.#frames.push(...this.#wire.setup(this.#setup))
     if (fact.type === 'error') {
       if (fact.about === 'ask') this.#asked = false // or a refusal would silence the call for good
@@ -135,8 +136,7 @@ export class VoiceCore {
         this.#ask()
         break
       }
-      case 'truncated': this.#tell('truncated', { item: fact.item, ms: fact.ms }); break
-      case 'ended': this.#end(fact.why)
+      case 'truncated': this.#tell('truncated', { item: fact.item, ms: fact.ms })
     }
   }
 
