@@ -1,5 +1,7 @@
 import { connect } from '../host/rpc.js'
 
+const PACE_MS = 33
+
 /**
  * All that an editable interface can do. It is given views to draw and may send messages, stop work
  * and read artifacts. It gets no credential, no journal, no version and no approval through here, so
@@ -17,13 +19,25 @@ export function serveInterface(runtime, port) {
     stop: async ({ agent }) => runtime.stop(String(agent)),
     artifact: async ({ id }) => runtime.artifacts.bytes({ id: String(id) }),
   })
-  let due = false
-  const show = () => { due = false; tell('view', runtime.view()) }
+  let due
+  let next = 0
+  /** What was open in the last view, by number. */
+  let known = new Set()
+  /** A view holds everything, so after one there is a rest: at least PACE_MS, and ten times what it took. */
+  const show = () => {
+    due = undefined
+    const from = performance.now()
+    const view = runtime.view()
+    known = new Set(view.agents.flatMap(({ open }) => open.map(({ n }) => n)))
+    tell('view', view)
+    const now = performance.now()
+    next = now + Math.max(PACE_MS, 10 * (now - from))
+  }
   const unwatch = runtime.watch(event => {
-    if (event.type === 'delta') tell('delta', event)
+    if (event.type === 'delta') { if (known.has(event.effect)) tell('delta', event) } // if not, the view that is due has it
     else if (event.type === 'voice') { if (event.event.type !== 'audio') tell('voice', event) }
-    else if (!due) { due = true; queueMicrotask(show) } // many facts at once are one view
+    else due ??= setTimeout(show, Math.max(0, next - performance.now())) // many facts are one view
   })
   show()
-  return () => { unwatch(); port.close() }
+  return () => { unwatch(); clearTimeout(due); port.close() }
 }

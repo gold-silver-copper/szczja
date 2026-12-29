@@ -139,7 +139,8 @@ is overstated there by the device's delay.
   constructor is removed and the policy blocks it where a browser knows how, yet an empty frame inside the
   frame may bring it back. A hostile interface could send out what it is shown. It is shown no key.
 - An interface can speak in the user's name. It can send what the user did not type.
-- Tools and plugins run in the runtime's realm. Grants keep honest code honest and contain nothing.
+- Plugins, and tools that are no `workerTool`, run in the runtime's realm. Grants keep honest code honest and
+  contain nothing. A worker keeps a tool from holding up the others, but is no sandbox either.
 - One client of one Realtime dialect. No WebRTC, no Gemini Live, no GPT Live.
 - Speech is returned whole, not streamed. Tool arguments are not checked against their schema.
 - A long history is sent whole: there is no compaction.

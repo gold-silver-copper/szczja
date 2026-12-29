@@ -21,6 +21,18 @@ export async function sleep(ms, signal) {
   try { await until(signal, promise) } finally { clearTimeout(timer) }
 }
 
+/**
+ * Returns a function to await in a loop that may never have to wait. Once the loop has kept the thread for
+ * `ms`, everything else gets its turn first. A loop that waits by itself is hardly held up.
+ */
+export function breather(ms = 8) {
+  let since
+  return async signal => {
+    if (since === undefined) { since = performance.now(); setTimeout(() => { since = undefined }) } // late if nothing else can run
+    else if (performance.now() - since > ms) await sleep(0, signal)
+  }
+}
+
 /** Returns a function that runs what it is given one after the other, whatever became of the one before. */
 export function oneByOne() {
   let last = Promise.resolve()

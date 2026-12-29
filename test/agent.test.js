@@ -449,7 +449,7 @@ test('closing leaves nothing open, whatever is sent or dialled at the same momen
   await call
   await sent
   equal([await closed, await runtime.close()], [['just before'], ['just before']], 'what was sent is lost')
-  equal(hungUp, 1, 'the call was left open')
+  await eventually(() => hungUp === 1, 'the call was left open')
   equal(judgeJournal(await runtime.facts()), [])
 })
 
@@ -481,6 +481,115 @@ test('a call whose start is being written is closed too', async () => {
   await call
   await closed
   equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('nobody is called before the start of a call is on disk', async () => {
+  const held = heldStore(({ kind }) => kind === 'voice')
+  let dialled = 0
+  const provider = scripted()
+  const counted = { ...provider.model('v'), ops: { voice: (...given) => { dialled++; return provider.model('v').ops.voice(...given) } } }
+  const runtime = await openRuntime({ store: held.store, models: { voice: counted } })
+  await runtime.agent('main', { voice: 'voice' })
+  const call = runtime.talk('main')
+  await eventually(() => held.go)
+  equal(dialled, 0)
+  held.go()
+  await call
+  equal(dialled, 1)
+  await runtime.close()
+  equal(judgeJournal(await runtime.facts()), [])
+
+  const store = memoryStore()
+  const full = await openRuntime({ store: { ...store, append: async (log, fact) => { if (fact.kind === 'voice') throw new Error('disk full'); return store.append(log, fact) } }, models: { voice: counted } })
+  await full.agent('main', { voice: 'voice' })
+  await fails(full.talk('main'), 'journal')
+  equal(dialled, 1)
+  await full.close()
+})
+
+test('a call that cannot be made is over, and the next one can be', async () => {
+  const provider = scripted()
+  let how = async () => { throw new Error('no line') }
+  const runtime = await openRuntime({ store: memoryStore(), models: { voice: { ...provider.model('v'), ops: { voice: (...given) => how(...given) } } } })
+  await runtime.agent('main', { voice: 'voice' })
+  await fails(runtime.talk('main'))
+  equal((await runtime.facts()).at(-1).outcome, { ok: false, ran: 'no', error: { code: 'failed', message: 'no line' } })
+
+  how = never // it never answers and does not hear that nobody waits any more
+  const enough = new AbortController()
+  const waiting = runtime.talk('main', { signal: enough.signal })
+  await eventually(() => runtime.view().agents[0].open.length)
+  enough.abort(new Error('enough'))
+  await fails(waiting)
+
+  how = provider.model('v').ops.voice
+  const session = await runtime.talk('main')
+  await session.ready
+  await runtime.close()
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('a call that is given up without a reason, or has no model, leaves nothing behind', async () => {
+  const provider = scripted()
+  const store = memoryStore()
+  let answer
+  let hungUp = 0
+  const deaf = { ...provider.model('v'), ops: { voice: (setup, { signal, ...context }) => new Promise(resolve => {
+    answer = async () => { const session = await provider.model('v').ops.voice(setup, context); session.closed.then(() => { hungUp++ }); resolve(session) }
+  }) } }
+  const first = await openRuntime({ store, models: { deaf } })
+  await first.agent('main', { voice: 'deaf' })
+  const enough = new AbortController()
+  const call = first.talk('main', { signal: enough.signal }).then(() => 'made', () => 'given up')
+  await eventually(() => answer)
+  enough.abort(null)
+  equal(await call, 'given up')
+  await answer()
+  await eventually(() => hungUp === 1, 'the call was left open')
+  await first.close()
+
+  const next = await openRuntime({ store, models: { voice: provider.model('v') } })
+  await fails(next.talk('main'), 'model')
+  await next.agent('main', { voice: 'voice' })
+  await (await next.talk('main')).ready
+  await next.close()
+  equal(judgeJournal(await next.facts()), [])
+})
+
+test('what a restart read cannot be changed from outside', async () => {
+  const store = memoryStore()
+  const first = await open({ store, chat: () => 'the answer' })
+  await first.runtime.save('kept', { deep: { list: [1] } })
+  await first.runtime.send('main', 'the question')
+  await first.runtime.idle('main')
+  await first.runtime.close()
+  const { runtime } = await open({ store, chat: ({ messages }) => JSON.stringify(messages.map(textOf)) })
+  const change = async act => { ok(await fails(act) instanceof TypeError) }
+  await change(() => { runtime.saved('kept').deep.list.push(2) })
+  for (const message of runtime.messages('main')) await change(() => { message.parts[0].text = 'something else' })
+  equal(runtime.saved('kept'), { deep: { list: [1] } })
+  await runtime.send('main', 'and now?')
+  await runtime.idle('main')
+  equal(JSON.parse(textOf(runtime.messages('main').at(-1))), ['the question', 'the answer', 'and now?'])
+})
+
+test('a stream that never has to wait holds up nobody, and is not read on after a stop', async () => {
+  let pulls = 0
+  const provider = scripted({ chat: () => 'ok' })
+  const endless = { ...provider.model('e'), ops: { async* chat() { while (true) { pulls++; yield { type: 'delta', part: 't', kind: 'reasoning', text: '' } } } } }
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main'), endless } })
+  await runtime.agent('hot', { model: 'endless' })
+  await runtime.agent('main', { model: 'main' })
+  await runtime.send('hot', 'go')
+  await eventually(() => pulls)
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(textOf(runtime.messages('main').at(-1)), 'ok')
+  await runtime.stop('hot')
+  const before = pulls
+  await turn(); await turn()
+  ok(pulls <= before + 1, `it was read ${pulls - before} more times`)
+  await runtime.close()
 })
 
 test('a provider that breaks the rules fails its turn, and what came out is not changed on the way', async () => {

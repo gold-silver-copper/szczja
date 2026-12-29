@@ -60,6 +60,13 @@ After a crash nothing runs again by itself, and the model is told what may have 
 change things unless it says `writes: false`. Stores: `memoryStore()`, `directoryStore(folder)` for
 Node, Bun and Deno, `browserStore()` for IndexedDB.
 
+A tool shares its thread with every agent, so one that never stops would stop them all. `workerTool` from
+`./src/host/worker-tool.js` gives a tool a worker of its own that is ended when it is stopped or late:
+
+```js
+workerTool({ name: 'count', description, parameters, module: new URL('./count.js', import.meta.url), ms: 10_000 })
+```
+
 ## The application
 
 ```sh
