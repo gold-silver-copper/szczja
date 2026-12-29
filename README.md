@@ -78,6 +78,10 @@ Two agents, a call, and an interface that an agent can rewrite while both go on.
 a sandboxed frame that is given a port and no key; `DESIGN.md` says what that does not cover. The companion is optional and small: it holds the key and
 passes on a short list of requests.
 
+The simulated application also runs from any static host, in any folder: serve `app/` and `src/` beside each
+other and open `app/index.html`. It takes no key there and keeps nothing: a reload begins
+anew, since every page of that host shares its storage. Real models and a lasting conversation need the companion.
+
 ## What is real
 
 | | Seen with the real provider | In CI |

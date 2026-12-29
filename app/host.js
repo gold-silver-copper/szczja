@@ -5,6 +5,7 @@ import { frameStage } from '../src/app/frame-stage.js'
 import { openSound } from '../src/host/browser-audio.js'
 import { browserStore } from '../src/host/browser-store.js'
 import { connect } from '../src/host/rpc.js'
+import { memoryStore } from '../src/store.js'
 import { oneByOne } from '../src/time.js'
 
 const $ = id => document.getElementById(id)
@@ -12,11 +13,14 @@ const $ = id => document.getElementById(id)
  * Where frames come from. The companion answers to a second name, which is another site to a browser: Firefox
  * then runs the interface in a process of its own, and one that freezes freezes nothing else.
  */
-const frames = location.hostname === '127.0.0.1' ? `http://localhost:${location.port}` : location.origin
+const isCompanion = location.hostname === '127.0.0.1'
+const frame = new URL('frame.html', import.meta.url)
+if (isCompanion) frame.hostname = 'localhost'
 const say = text => { $('said').textContent = text }
 
-// Kept for a reload of this tab. The interface has another origin and cannot read it.
-const token = new URLSearchParams(location.hash.slice(1)).get('token') ?? sessionStorage.getItem('token')
+// Kept for a reload of this tab. The interface has another origin and cannot read it. Anywhere but at the
+// companion there is nothing to use it with, so the application is simulated.
+const token = isCompanion ? new URLSearchParams(location.hash.slice(1)).get('token') ?? sessionStorage.getItem('token') : null
 if (token) sessionStorage.setItem('token', token)
 history.replaceState(null, '', location.pathname + location.search)
 
@@ -52,17 +56,19 @@ const agents = connect(worker, {
 async function start() {
   const files = ['main.js', 'draw.js', 'style.css']
   const seed = Object.fromEntries(await Promise.all(files.map(async name => [name, await (await fetch(`seed/${name}`)).text()])))
-  const database = token ? 'szczja' : 'szczja-simulated' // made-up answers never join a real conversation
-  $('mode').textContent = token ? '' : '(simulated: no model is used)'
+  // Made-up answers never join a real conversation. Anywhere but at the companion nothing is kept at all: whatever
+  // else is on that host could read it.
+  const database = token ? 'szczja' : isCompanion ? 'szczja-simulated' : null
+  $('mode').textContent = token ? '' : `(simulated: no model is used${database ? '' : ', and nothing is kept'})`
 
   const { recalled } = await agents.call('start', { token, database })
   setInterval(() => agents.tell('beat'), 1000)
-  const disorder = openMark(`open:${database}`)
+  const disorder = database ? openMark(`open:${database}`) : { found: false, settled() {} }
 
   let ports = 0
   supervisor = await supervise({
-    store: await browserStore(database), seed,
-    stage: frameStage({ parent: $('stage'), page: `${frames}/app/frame.html` }),
+    store: database ? await browserStore(database) : memoryStore(), seed,
+    stage: frameStage({ parent: $('stage'), page: frame.href }),
     serve(port) {
       const id = ++ports
       agents.tell('interface', { id, port }, [port])

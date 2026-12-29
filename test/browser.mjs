@@ -1,6 +1,7 @@
 // BROWSER=chromium|firefox|webkit node test/browser.mjs   It needs Playwright; CI installs it.
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as playwright from 'playwright'
@@ -146,6 +147,46 @@ try {
   // A version that passes its test, goes live and then never comes back from a loop. The browser is
   // killed, as by a user who has had enough, and started again with the same profile.
   await page.context().close()
+
+  { // any static host, in a folder and with no header of ours
+    const types = { html: 'text/html', js: 'text/javascript', css: 'text/css' }
+    const asked = []
+    const host = createServer(async (request, response) => {
+      const { pathname } = new URL(request.url, 'http://localhost')
+      asked.push(`${request.method} ${pathname}`)
+      const body = /^\/szczja\/(app|src)\/[\w./-]+$/.test(pathname) && await readFile(new URL(`..${pathname.slice('/szczja'.length)}`, import.meta.url)).catch(() => null)
+      response.writeHead(body ? 200 : 404, { 'content-type': types[pathname.split('.').at(-1)] ?? 'text/plain' }).end(body || '')
+    })
+    await new Promise(resolve => host.listen(0, 'localhost', resolve))
+    page = await (await browser.newContext()).newPage()
+    page.on('pageerror', error => console.log(`  page error: ${error.message}`))
+    await page.goto(`http://localhost:${host.address().port}/szczja/app/index.html#token=made-up`)
+    await page.getByText('(simulated: no model is used, and nothing is kept)').waitFor()
+    await box.fill('Paint the fox')
+    await box.press('Enter')
+    await live.locator('img').first().waitFor()
+    await live.getByText('Here it is.').waitFor()
+    // Whatever else is on that host shares these with it, so it leaves nothing there and touches nothing.
+    const kept = async () => page.evaluate(async () => JSON.stringify({
+      databases: (await indexedDB.databases()).map(({ name }) => name), caches: await caches.keys(), cookie: document.cookie,
+      local: { ...localStorage }, session: { ...sessionStorage }, locks: (await navigator.locks.query()).held.map(({ name }) => name),
+    }))
+    const theirs = JSON.stringify({ databases: [], caches: [], cookie: '', local: { theirs: 'history' }, session: {}, locks: [] })
+    await page.evaluate(() => { localStorage.setItem('theirs', 'history') })
+    must(await kept() === theirs, `It left ${await kept()}`)
+    await page.reload()
+    await box.fill('Hello again')
+    await box.press('Enter')
+    await live.getByText('You said: Hello again').waitFor()
+    must(!await live.getByText('Paint the fox').count(), 'It remembers what was said before the reload')
+    must(await kept() === theirs, `After a reload it left ${await kept()}`)
+    const astray = asked.filter(line => !line.startsWith('GET /szczja/') && line !== 'GET /favicon.ico')
+    must(!astray.length, `It asked for ${astray}`)
+    await page.context().close()
+    host.closeAllConnections()
+    host.close()
+    done('it runs simulated from a folder of a static host, takes no token and keeps nothing there')
+  }
   const home = await mkdtemp(join(tmpdir(), 'szczja-browser-'))
   const open = async () => {
     const context = await playwright[name].launchPersistentContext(home, options)
