@@ -59,3 +59,58 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'shots-${{ matrix.browser }}', path: shots }
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Stage the scripted demo without the companion
+        run: |
+          mkdir _site
+          cp -R app src _site/
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.has_pages
+        with:
+          path: _site
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.has_pages
+    needs: [runtimes, browser, site]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: pages
+  live:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: npm install --no-save --ignore-scripts playwright-core@1.66.1
+      - name: The deployed demo shows its mode and draws the fox
+        run: |
+          node --input-type=module <<'JS'
+          import { chromium } from 'playwright-core'
+          const browser = await chromium.launch({ channel: 'chrome' })
+          try {
+            const page = await browser.newPage()
+            page.on('pageerror', error => { throw error })
+            page.on('request', request => {
+              const url = request.url()
+              if (/^https?:/.test(url) && !url.startsWith('https://mogy.la/szczja/')) throw Error(url)
+            })
+            await page.goto('https://mogy.la/szczja/app/index.html')
+            await page.getByText('(simulated: no model is used, and nothing is kept)').waitFor()
+            const live = page.frameLocator('#stage iframe:not(.waiting)')
+            await live.locator('textarea').fill('Paint the fox')
+            await live.locator('textarea').press('Enter')
+            await live.locator('img').first().waitFor()
+            await live.getByText('Here it is.').waitFor()
+          } finally {
+            await browser.close()
+          }
+          JS
