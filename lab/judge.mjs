@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { judgeJournal } from '../src/laws.js'
+import { placed } from './placed.js'
 
 const SECONDS = 9
 const [, , out = 'lab-result.json', only] = process.argv
@@ -22,13 +23,6 @@ async function child(args, ms, done) {
   run.kill('SIGKILL')
   while (!gone) await wait(20)
   return { inTime, said }
-}
-
-/** A journal whose facts carry numbers, as one whose places are the numbers. */
-function placed(facts) {
-  const place = new Map(facts.map((fact, index) => [fact.n ?? index + 1, index + 1]))
-  const move = (fact, key) => fact[key] === undefined ? {} : { [key]: place.get(fact[key]) }
-  return facts.map(fact => ({ ...fact, ...move(fact, 'of'), ...move(fact, 'parent'), ...move(fact, 'reply'), ...move(fact, 'turn'), ...fact.type === 'taken' || fact.type === 'recalled' ? move(fact, 'message') : {} }))
 }
 
 async function one(kernel, faults, agents = 100) {

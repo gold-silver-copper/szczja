@@ -32,3 +32,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'result-${{ matrix.trial }}', path: result.json }
+  scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy: { fail-fast: false, matrix: { kernel: [baseline, shared, lanes] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: node lab/scenarios.mjs ${{ matrix.kernel }}
