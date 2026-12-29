@@ -548,15 +548,16 @@ test('a question that comes while an agent is being stopped is answered after it
 })
 
 /**
- * P is over C and C over G. P and C ask G, which answers with every marker it was told since its last
- * answer. `asked` is what it was told for each request, and no request ends before `flow()`.
+ * P is over C and C over G. P and C ask G, which answers with every marker it was told since it last
+ * answered or failed. `asked` is what it was told for each request, and no request ends before `flow()`.
  */
 async function sharing({ works = false, breaks, markers = { P: ['MARK-P'], C: ['MARK-C'] } } = {}) {
   const asked = []
   const cancel = {}
   let flow
   const opened = new Promise(resolve => { flow = resolve })
-  const since = messages => messages.slice(messages.findLastIndex(message => message.role === 'assistant' && !callsOf(message).length) + 1)
+  const isOver = message => message.role === 'assistant' ? !callsOf(message).length : textOf(message).startsWith('[This request did not finish.')
+  const since = messages => messages.slice(messages.findLastIndex(isOver) + 1)
   const provider = scripted({ async chat({ system, messages }) {
     const last = messages.at(-1)
     if (system !== 'G') return last.role === 'tool' ? last.results.map(textOf).join('|') : asks(...markers[system].map(marker => ({ name: 'ask', args: { marker } })))
