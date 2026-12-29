@@ -113,8 +113,8 @@ try {
   await live.getByText('The page is violet now.').waitFor()
   done('a reload finds everything again')
 } catch (error) {
+  console.error(error) // first: a page that hangs gives no picture
   await mkdir('shots', { recursive: true })
-  await page?.screenshot({ path: `shots/${name}-failed.png` }).catch(() => {})
-  console.error(error)
+  await page?.screenshot({ path: `shots/${name}-failed.png`, timeout: 10000 }).catch(() => {})
   process.exitCode = 1
 } finally { clearTimeout(watchdog); await browser.close(); await close() }

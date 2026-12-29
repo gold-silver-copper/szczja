@@ -1,6 +1,13 @@
 import { RigError } from '../errors.js'
 import { Player } from '../player.js'
 
+/**
+ * How long after its time a sound comes out, in seconds. Firefox before 164 is not asked: on Linux the
+ * question can block its page for ever (bugzilla.mozilla.org/show_bug.cgi?id=2087988).
+ */
+const blocks = /Firefox\/(\d+)/.exec(globalThis.navigator?.userAgent)?.[1] < 164
+const latencyOf = context => (blocks ? 0 : context.outputLatency) || context.baseLatency || 0
+
 /** Starts a context. Where there is no sound device a browser may never say so, and just wait. */
 export async function startSound(context, ms = 5000) {
   let timer
@@ -12,7 +19,7 @@ export async function startSound(context, ms = 5000) {
 export class SpeakerPlayer extends Player {
   #context
   constructor(context) {
-    super(() => Math.max(0, context.currentTime - (context.outputLatency || 0)) * 1000)
+    super(() => Math.max(0, context.currentTime - latencyOf(context)) * 1000)
     this.#context = context
   }
   started(sound) {
@@ -22,7 +29,7 @@ export class SpeakerPlayer extends Player {
     sound.node = this.#context.createBufferSource()
     sound.node.buffer = buffer
     sound.node.connect(this.#context.destination)
-    sound.node.start(Math.max(this.#context.currentTime, sound.start / 1000 + (this.#context.outputLatency || 0)))
+    sound.node.start(Math.max(this.#context.currentTime, sound.start / 1000 + latencyOf(this.#context)))
   }
   stopped(sound) { sound.node?.stop() }
 }
