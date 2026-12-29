@@ -65,6 +65,9 @@ try {
   await box.press('Enter')
   await live.locator('img').first().waitFor()
   must(await live.locator('img').first().evaluate(async image => { await image.decode(); return image.naturalWidth === 48 }), 'The picture is not shown')
+  await live.getByText('Here it is.').waitFor()
+  await wait(500)
+  must(await live.locator('main').evaluate(main => main.scrollHeight - main.scrollTop - main.clientHeight < 80), 'The answer is out of view')
   done('a picture is painted and shown')
 
   const inside = page.frames().find(frame => frame.url().endsWith('/frame.html'))
