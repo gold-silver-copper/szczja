@@ -90,7 +90,8 @@ const RULES = {
   *agent(state, { agent: name, spec }) {
     const old = state.agents.get(name)
     if (old) must(old.spec.parent === spec.parent, 'An agent keeps its parent')
-    const parent = spec.parent && agentOf(state, spec.parent) // it is there first, so no agent is above itself
+    must(typeof name === 'string' && name, 'An agent needs a name')
+    const parent = spec.parent === undefined ? null : agentOf(state, spec.parent) // it is there first, so no agent is above itself
     const more = parent ? spec.grants.filter(grant => !parent.spec.grants.includes(grant)) : []
     must(!more.length, `${spec.parent} cannot grant what it does not have: ${more.join(', ')}`)
     yield

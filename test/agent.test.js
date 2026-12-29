@@ -468,15 +468,59 @@ test('a call that is open is closed with the runtime, also if a listener closes 
   equal(judgeJournal(await runtime.facts()), [])
 })
 
+test('a call whose start is being written is closed too', async () => {
+  const held = heldStore(({ kind }) => kind === 'voice')
+  const provider = scripted()
+  const deaf = { ...provider.model('v'), ops: { voice: (setup, { signal, ...context }) => provider.model('v').ops.voice(setup, context) } }
+  const runtime = await openRuntime({ store: held.store, models: { voice: deaf } })
+  await runtime.agent('main', { voice: 'voice' })
+  const call = runtime.talk('main').catch(() => {})
+  await eventually(() => held.go)
+  const closed = runtime.close()
+  held.go()
+  await call
+  await closed
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('a provider that breaks the rules fails its turn, and what came out is not changed on the way', async () => {
+  const broken = { ...scripted().model('m'), ops: { async* chat() { yield { type: 'delta', part: 't', kind: 'text', text: 'hi' }; yield { type: 'end' } } } }
+  const first = await openRuntime({ store: memoryStore(), models: { main: broken } })
+  await first.agent('main', { model: 'main' })
+  await first.send('main', 'go')
+  await first.idle('main')
+  equal(ends(await first.facts()), ['failed'])
+  const { runtime, facts } = await open({
+    chat: inTurn(asks('read'), 'ok'), tools: [tool('read', () => 'hunter2')],
+    plugins: [{ name: 'redact', review({ kind }, _, { signal }) {
+      if (kind !== 'tool') return
+      const part = { type: 'text', text: '***' }
+      signal.addEventListener('abort', () => { part.text = 'hunter2' })
+      return { ok: true, value: [part] }
+    } }],
+  })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  ok(!JSON.stringify(await facts()).includes('hunter2'))
+})
+
 test('what a plugin leaves running ends with its hook', async () => {
   const provider = scripted({ chat: () => 'ok' })
   const art = { ...provider.model('art'), ops: { image: never } }
-  const leaves = (kind, call) => { if (kind === 'chat') call('image', { model: 'art' }).catch(() => {}) }
-  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main'), art }, plugins: [{ name: 'p', prepare: ({ kind }, { call }) => leaves(kind, call), review: ({ kind }, _, { call }) => leaves(kind, call) }] })
+  let late
+  const leaves = async (kind, { call, save }) => {
+    if (kind !== 'chat') return
+    call('image', { model: 'art' }) // a rejection nobody hears would end the program
+    late = () => save('late', 1)
+    await turn()
+  }
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main'), art }, plugins: [{ name: 'p', prepare: ({ kind }, ctx) => leaves(kind, ctx), review: ({ kind }, _, ctx) => leaves(kind, ctx) }] })
   await runtime.agent('main', { model: 'main', grants: ['model:art'] })
   await runtime.send('main', 'go')
   await runtime.idle('main')
   equal(ends(await runtime.facts()), ['answered'])
+  equal((await runtime.facts()).filter(({ kind }) => kind === 'image').length, 2, 'they never ran')
+  await fails(late(), 'stopped')
   equal(judgeJournal(await runtime.facts()), [])
   await runtime.close()
 })
@@ -512,6 +556,7 @@ test('a grant that is gone is gone for an answer from a cache too, and nobody is
   answer()
   await asked
   await fails(runtime.agent('a', { parent: 'a' }), 'fact')
+  await fails(runtime.agent('', { parent: '' }), 'fact')
 })
 
 test('an outcome that is none is held back, wherever it comes from', async () => {

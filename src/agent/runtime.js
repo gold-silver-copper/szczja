@@ -128,10 +128,11 @@ export async function openRuntime({
   }
 
   /** Does `work` for a span that began and gives its outcome. */
-  async function run({ n, agent, writes }, signal, work, salvage) {
+  async function run({ n, kind, agent, writes }, signal, work, salvage) {
     try {
       signal.throwIfAborted()
-      return { ok: true, value: plain(await scoped({ n, agent, signal }, scope => until(signal, work(scope))) ?? null) }
+      // Copied and judged before its scope is over, so nothing changes it any more and it can be written down.
+      return await scoped({ n, agent, signal }, async scope => judgeOutcome(kind, { ok: true, value: plain(await until(signal, work(scope)) ?? null) }))
     } catch (error) {
       const value = salvage?.()
       return {
@@ -151,14 +152,19 @@ export async function openRuntime({
     const about = { agent, parent: scope.n, writes, ...rest }
     /** Asks a plugin. A review has its time and runs also after a stop, since what came out must not get past it. */
     const consult = (plugin, hook, ...given) => scoped(scope, async scope => {
-      const said = plugin[hook](...given.map(value => freeze(plain(value))), {
+      const asked = plugin[hook](...given.map(value => freeze(plain(value))), {
         signal: scope.signal,
         can: grant => isGranted(state, agent, grant),
         messages: () => project(agentOf(state, agent)),
-        saved, savedKeys, save,
-        call: (kind, request) => operation(scope, kind, request),
+        saved, savedKeys,
+        save: (key, value) => hold(scope, emit(() => {
+          scope.signal.throwIfAborted()
+          return { type: 'saved', key, value }
+        })),
+        call: (kind, request) => hold(scope, operation(scope, kind, request)),
       })
-      return hook === 'review' ? within(REVIEW_MS, said, 'it took too long') : until(signal, said)
+      const said = await (hook === 'review' ? within(REVIEW_MS, asked, 'it took too long') : until(signal, asked))
+      return said && plain(said)
     })
     /** What the kernel itself refuses, now. */
     const judged = state => {
@@ -200,7 +206,7 @@ export async function openRuntime({
       if (!plugin.review) continue
       try {
         const next = await consult(plugin, 'review', { ...began, type: undefined }, outcome)
-        if (next) outcome = judgeOutcome(about.kind, plain(next))
+        if (next) outcome = judgeOutcome(about.kind, next)
       } catch (error) {
         // What could not be reviewed is not shown to anyone, not even what it was.
         outcome = { ok: false, ran: outcome.ok ? 'yes' : outcome.ran, error: { code: 'review', message: `The result was held back: ${plugin.name} could not review it.` } }
@@ -227,7 +233,7 @@ export async function openRuntime({
   // --- a turn
 
   async function turn({ n, agent }) {
-    const outcome = await rooted(agent, signal => run({ n, agent }, signal, async scope => {
+    const outcome = await rooted(agent, signal => run({ n, kind: 'turn', agent }, signal, async scope => {
       let all = true
       for (let step = 0; step < maxSteps; step++) {
         await emit(state => {
@@ -305,7 +311,7 @@ export async function openRuntime({
       },
       call(kind, request) {
         need(`model:${request.model}`)
-        return operation(scope, kind, request)
+        return hold(scope, operation(scope, kind, request))
       },
       /** Asks an agent below this one and waits for its answer: `{ text, artifacts }`. */
       ask(child, message) {
@@ -375,12 +381,13 @@ export async function openRuntime({
       const session = await call(modelOf(spec.voice), 'voice', {
         ...setup, instructions: spec.system, history: project({ log }), tools: schemas(spec.tools.map(name => named.get(name))),
       }, { player, artifacts, signal: AbortSignal.any([end.signal, ...signal ? [signal] : []]) })
+      const hangUp = () => session.close(end.signal.reason.message)
+      if (end.signal.aborted) hangUp()
+      else end.signal.addEventListener('abort', hangUp, { once: true })
       const [{ n }] = await emit(() => {
-        enter()
         end.signal.throwIfAborted()
         return { type: 'began', kind: 'voice', agent, name: spec.voice }
       }).catch(error => { session.close(error.message); throw error })
-      end.signal.addEventListener('abort', () => session.close(end.signal.reason.message), { once: true })
       const begun = new Set()
       const inOrder = sequence()
       const spoken = transcript()
