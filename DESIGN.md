@@ -107,7 +107,11 @@ tried in. These did not:
 | WebSocket of the worker | goes on | waits | goes on |
 | Journal | goes on | goes on | waits |
 
-So a real call falls silent in Firefox for as long as the page is stuck. In WebKit it goes on, and its tools
+An interface that freezes takes the page with it, unless it runs in a process of its own. The companion
+therefore serves the frame from `localhost` and the page from `127.0.0.1`, which are two sites. Measured with
+Firefox's own setting for isolation, which Playwright turns off: with one address everything of the
+page waited 4 seconds, with two nothing waited more than 0.12. The Chromium and WebKit of the test keep both
+in one process either way. In Chromium nothing of the worker waits. In WebKit a call goes on, and its tools
 wait for the journal.
 
 ## What a reviewer found
