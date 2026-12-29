@@ -612,15 +612,20 @@ test('a session from before agents had journals of their own goes on', async () 
   await said('a')
   await said('b')
   await runtime.save('key', 1)
-  const before = runtime.view()
+  const talks = one => ['a', 'b'].map(name => one.messages(name))
+  const before = talks(runtime)
   const old = memoryStore()
-  const all = await runtime.facts()
-  for (const { n, ...fact } of all) await old.append('journal:main', fact)
+  // As that program wrote them: without the mark, which was the first, and named by their places.
+  const all = (await runtime.facts()).slice(1).map(({ n, ...fact }) => {
+    for (const key of ['of', 'parent', 'reply', 'turn', 'message', 'asker']) if (fact[key] !== undefined) fact[key]--
+    return fact
+  })
+  for (const fact of all) await old.append('journal:main', fact)
   await runtime.close()
   const open = (store = old) => openRuntime({ store, models: { main: scripted({ chat: () => 'still here' }).model('main') }, tools: [tool('write')] })
   for (let kept = 0; kept <= all.length; kept++) { // also one that the program from before left open
     const cut = memoryStore()
-    for (const { n, ...fact } of all.slice(0, kept)) await cut.append('journal:main', fact)
+    for (const fact of all.slice(0, kept)) await cut.append('journal:main', fact)
     for (let time = 0; time < 2; time++) {
       const some = await open(cut)
       equal(judgeJournal(await some.facts()), [], `it had ${kept} facts`)
@@ -628,7 +633,8 @@ test('a session from before agents had journals of their own goes on', async () 
     }
   }
   let next = await open()
-  equal(next.view(), before)
+  equal(talks(next), before)
+  equal((await old.read('journal:main')).filter(({ type }) => type === 'apart').length, 1)
   equal(next.saved('key'), 1)
   await next.send('a', 'and now?')
   await next.idle('a')

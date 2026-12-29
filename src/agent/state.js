@@ -11,14 +11,16 @@ import { RigError } from '../errors.js'
  *   taken     { turn, message }                    recalled  { agent, message }
  *   began     { kind, agent, parent?, ... }        ended     { of, outcome }
  *   heard     { agent, text }                      said      { agent, text, heard, of, cut }
- *   saved     { key, value }
+ *   saved     { key, value }                       apart     {}
  *
  * Whatever takes time is a span, from `began` to `ended`: a `turn`, a `voice` call, and in them a
  * `chat` request, a `tool` or an operation of a model. A span ends after every span in it. One that
  * was decided before it ran has its `outcome` in `began` and never ends.
  *
  * An outcome is { ok: true, value } or { ok: false, ran: 'no' | 'maybe' | 'yes', error, value? }.
- * `asker` is the tool that waits for the answer to a message.
+ * `asker` is the tool that waits for the answer to a message. `apart` is in the shared journal from when agents
+ * have journals of their own. A program from before does not know it, so it refuses the session and does not
+ * show, or go on from, half of it.
  */
 export const newState = () => ({ n: 0, agents: new Map(), open: new Map(), saved: new Map() })
 
@@ -171,6 +173,7 @@ const RULES = {
     agentOf(state, agent).log.push({ kind: 'said', n, text, heard, of, cut })
   },
 
+  *apart() { yield },
   *saved(state, { key, value }) {
     must(typeof key === 'string', 'What is saved needs a key')
     yield

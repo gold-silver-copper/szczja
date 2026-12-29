@@ -49,7 +49,9 @@ If the shared one cannot be written everyone stops, since nobody knows then who 
 Three things follow. A fact of one agent may depend on another's only if that one counts already, as a question
 does on the agent it is for. An agent's journal waits while the agent is changed, so the numbers say which of
 its requests came before. And a grant can go above it while the start of a tool is written, so that is looked at
-again before the tool runs. An answer that a gate gave without running anything stands once it is written. A session from before has all its facts in the shared journal and goes on from there.
+again before the tool runs. An answer that a gate gave without running anything stands once it is written. A session from before has all its facts in the shared journal and goes on
+from there. Opening it marks it, and a program from before then refuses it: without the mark it would show the old
+part as if it were all, and write numbers that are taken.
 
 Whether an agent is busy or on a call is read from the open spans and kept nowhere. Plugins still have
 three hooks. One that wraps a span would be shorter, but a plugin listed after the approval could then
