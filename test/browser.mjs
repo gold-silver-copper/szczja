@@ -161,18 +161,31 @@ try {
     page = await (await browser.newContext()).newPage()
     page.on('pageerror', error => console.log(`  page error: ${error.message}`))
     await page.goto(`http://localhost:${host.address().port}/szczja/app/index.html#token=made-up`)
-    await page.getByText('(simulated: no model is used)').waitFor()
+    await page.getByText('(simulated: no model is used, and nothing is kept)').waitFor()
     await box.fill('Paint the fox')
     await box.press('Enter')
     await live.locator('img').first().waitFor()
     await live.getByText('Here it is.').waitFor()
-    must(await page.evaluate(() => sessionStorage.getItem('token') === null), 'It kept a token where none is of use')
+    // Whatever else is on that host shares these with it, so it leaves nothing there and touches nothing.
+    const kept = async () => page.evaluate(async () => JSON.stringify({
+      databases: (await indexedDB.databases()).map(({ name }) => name), caches: await caches.keys(), cookie: document.cookie,
+      local: { ...localStorage }, session: { ...sessionStorage }, locks: (await navigator.locks.query()).held.map(({ name }) => name),
+    }))
+    const theirs = JSON.stringify({ databases: [], caches: [], cookie: '', local: { theirs: 'history' }, session: {}, locks: [] })
+    await page.evaluate(() => { localStorage.setItem('theirs', 'history') })
+    must(await kept() === theirs, `It left ${await kept()}`)
+    await page.reload()
+    await box.fill('Hello again')
+    await box.press('Enter')
+    await live.getByText('You said: Hello again').waitFor()
+    must(!await live.getByText('Paint the fox').count(), 'It remembers what was said before the reload')
+    must(await kept() === theirs, `After a reload it left ${await kept()}`)
     const astray = asked.filter(line => !line.startsWith('GET /szczja/') && line !== 'GET /favicon.ico')
     must(!astray.length, `It asked for ${astray}`)
     await page.context().close()
     host.closeAllConnections()
     host.close()
-    done('it runs simulated from a folder of a static host, and takes no token there')
+    done('it runs simulated from a folder of a static host, takes no token and keeps nothing there')
   }
   const home = await mkdtemp(join(tmpdir(), 'szczja-browser-'))
   const open = async () => {

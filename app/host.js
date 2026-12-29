@@ -5,6 +5,7 @@ import { frameStage } from '../src/app/frame-stage.js'
 import { openSound } from '../src/host/browser-audio.js'
 import { browserStore } from '../src/host/browser-store.js'
 import { connect } from '../src/host/rpc.js'
+import { memoryStore } from '../src/store.js'
 import { oneByOne } from '../src/time.js'
 
 const $ = id => document.getElementById(id)
@@ -55,16 +56,18 @@ const agents = connect(worker, {
 async function start() {
   const files = ['main.js', 'draw.js', 'style.css']
   const seed = Object.fromEntries(await Promise.all(files.map(async name => [name, await (await fetch(`seed/${name}`)).text()])))
-  const database = token ? 'szczja' : 'szczja-simulated' // made-up answers never join a real conversation
-  $('mode').textContent = token ? '' : '(simulated: no model is used)'
+  // Made-up answers never join a real conversation. Anywhere but at the companion nothing is kept at all: whatever
+  // else is on that host could read it.
+  const database = token ? 'szczja' : isCompanion ? 'szczja-simulated' : null
+  $('mode').textContent = token ? '' : `(simulated: no model is used${database ? '' : ', and nothing is kept'})`
 
   const { recalled } = await agents.call('start', { token, database })
   setInterval(() => agents.tell('beat'), 1000)
-  const disorder = openMark(`open:${database}`)
+  const disorder = database ? openMark(`open:${database}`) : { found: false, settled() {} }
 
   let ports = 0
   supervisor = await supervise({
-    store: await browserStore(database), seed,
+    store: database ? await browserStore(database) : memoryStore(), seed,
     stage: frameStage({ parent: $('stage'), page: frame.href }),
     serve(port) {
       const id = ++ports

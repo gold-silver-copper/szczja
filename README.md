@@ -72,7 +72,8 @@ a sandboxed frame that is given a port and no key; `DESIGN.md` says what that do
 passes on a short list of requests.
 
 The simulated application also runs from any static host, in any folder: serve `app/` and `src/` beside each
-other and open `app/index.html`. It takes no key there. Real models need the companion.
+other and open `app/index.html`. It takes no key there and keeps nothing: a reload begins
+anew, since every page of that host shares its storage. Real models and a lasting conversation need the companion.
 
 ## What is real
 
