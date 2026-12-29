@@ -2,9 +2,10 @@ import { artifactsOf, callsOf, textOf } from '../content.js'
 import { RigError } from '../errors.js'
 
 /**
- * The session as a fold over its journal. A fact is what happened, never what should happen, and is
- * plain JSON. Its place in the journal, from 1, is its name: a message, a turn, a tool call and a
- * voice call are all known by the number `n` of the fact that began them.
+ * The session as a fold over its facts. A fact is what happened, never what should happen, and is
+ * plain JSON. Its number `n` is its name: a message, a turn, a tool call and a voice call are all known by
+ * the number of the fact that began them. Facts of two agents may be written side by side, so numbers can be
+ * missing, and what one agent's fact does must never depend on whether another's counts yet.
  *
  *   agent     { agent, spec }                      message   { agent, mode, by, parts, asker? }
  *   taken     { turn, message }                    recalled  { agent, message }
@@ -181,16 +182,16 @@ const RULES = {
 /** Throws if `fact` cannot come next, and otherwise returns the function that lets it count. */
 export function judge(state, fact) {
   must(Object.hasOwn(RULES, fact?.type), `No such fact: ${fact?.type}`)
-  const n = state.n + 1
+  const { n = state.n + 1 } = fact
   const rule = RULES[fact.type](state, { ...fact, n })
   rule.next()
-  return () => { rule.next(); state.n = n }
+  return () => { rule.next(); state.n = Math.max(state.n, n) }
 }
 
 /** The state a journal leads to. A journal that cannot have happened is refused whole. */
 export function fold(facts) {
   const state = newState()
-  for (const fact of facts) try { judge(state, fact)() } catch (error) { throw new RigError('journal', `Fact ${state.n + 1} cannot have happened: ${error.message}`, { cause: error }) }
+  for (const fact of facts) try { judge(state, fact)() } catch (error) { throw new RigError('journal', `Fact ${fact?.n ?? state.n + 1} cannot have happened: ${error.message}`, { cause: error }) }
   return state
 }
 

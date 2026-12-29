@@ -40,7 +40,8 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: npm install --no-save --no-package-lock playwright@1.66.1
-      # Its downloads sometimes hang, so it gets a second try.
+      # Its downloads sometimes hang, so it gets a second try, which has to wait for what the first left running.
+      - run: echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait
       - run: timeout 180 npx playwright install --with-deps ${{ matrix.browser }} || timeout 300 npx playwright install --with-deps ${{ matrix.browser }}
       - if: matrix.browser == 'firefox' # without a sound device its audio never starts
         run: |

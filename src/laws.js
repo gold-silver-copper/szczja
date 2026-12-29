@@ -65,10 +65,11 @@ export function judgeJournal(facts, { whole = true } = {}) {
   const spans = new Map()
   const slots = new Map()
   const used = new Map()
+  const sent = new Set()
   const within = n => [...spans].filter(([, { parent, open }]) => open && parent === n)
   facts.forEach((fact, at) => {
-    const n = at + 1
-    const { type, kind, parent, reply, writes, of, message } = fact
+    const { n = at + 1, type, kind, parent, reply, writes, of, message } = fact
+    if (type === 'message') sent.add(n)
     if (type === 'began') {
       if (parent !== undefined && !spans.get(parent)?.open) say(at, 'nothing-after-the-end', `${n} is in ${parent}, which is not open`)
       if (reply !== undefined && count(slots, `${reply}/${fact.at}`) > 1) say(at, 'one-result-per-call', `call ${fact.at} of reply ${reply} was taken twice`)
@@ -81,7 +82,7 @@ export function judgeJournal(facts, { whole = true } = {}) {
       for (const [inside] of within(of)) say(at, 'nothing-after-the-end', `${of} ended before ${inside}`)
       if (spans.has(of)) spans.get(of).open = false
     } else if (type === 'taken' || type === 'recalled') {
-      if (facts[message - 1]?.type !== 'message' || message > n) say(at, 'messages-are-kept', `message ${message} was never sent`)
+      if (!sent.has(message)) say(at, 'messages-are-kept', `message ${message} was never sent`)
       if (count(used, message) > 1) say(at, 'messages-are-kept', `message ${message} was used twice`)
     }
   })
