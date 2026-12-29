@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: data:; font-src data:; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width">
+<title>Interface</title>
+<body>
+<script>
+// Starts one version of the interface. Its modules import each other as 'app/<file>', and it finds
+// `host`, the port to the runtime, and `ready()`, to be called once it can be used.
+addEventListener('message', async event => {
+  if (event.source !== parent) return
+  const { files } = event.data
+  const [host, control] = event.ports
+  const fail = message => control.postMessage({ type: 'failed', message: String(message) })
+  addEventListener('error', event => fail(event.message ? `${event.message} (${event.filename}:${event.lineno})` : 'A file could not be loaded'), true)
+  addEventListener('unhandledrejection', event => fail(event.reason?.stack ?? event.reason))
+  addEventListener('securitypolicyviolation', event => fail(`${event.violatedDirective} does not allow ${event.blockedURI}`))
+
+  control.onmessage = ({ data: { id, type, text } }) => {
+    const answer = value => control.postMessage({ type: 'answer', id, value })
+    if (type === 'text') return answer(document.body.innerText)
+    const box = [...document.querySelectorAll('textarea, input, [contenteditable]')].find(box => {
+      const { width, height } = box.getBoundingClientRect()
+      return !box.disabled && width > 20 && height > 5 && !/^(checkbox|radio|button|submit|file|range|color)$/.test(box.type)
+    })
+    if (!box) return answer(false)
+    box['value' in box ? 'value' : 'textContent'] = text
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
+    if (box.dispatchEvent(enter)) box.form?.requestSubmit() // as the browser does if nobody took the key
+    answer(true)
+  }
+
+  const imports = {}
+  for (const [name, content] of Object.entries(files)) {
+    if (name.endsWith('.css')) document.head.append(Object.assign(document.createElement('style'), { textContent: content }))
+    if (name.endsWith('.js')) imports[`app/${name}`] = URL.createObjectURL(new Blob([content, `\n//# sourceURL=app/${name}`], { type: 'text/javascript' }))
+  }
+  document.head.append(Object.assign(document.createElement('script'), { type: 'importmap', textContent: JSON.stringify({ imports }) }))
+  Object.assign(globalThis, { host, ready: () => control.postMessage({ type: 'ready' }) })
+  try { await import('app/main.js') } catch (error) { fail(error?.stack?.includes(error.message) ? error.stack : `${error}\n${error?.stack ?? ''}`) }
+}, { once: true })
+</script>

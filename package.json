@@ -1,0 +1,20 @@
+{
+  "name": "szczja",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Models, voice and agents as plain ES modules, in browsers, Node, Bun and Deno",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./node-store": "./src/host/node-store.js",
+    "./browser-store": "./src/host/browser-store.js",
+    "./browser-audio": "./src/host/browser-audio.js",
+    "./app": "./src/app/supervisor.js",
+    "./app/frame-stage": "./src/app/frame-stage.js",
+    "./app/port": "./src/app/port.js",
+    "./companion": "./companion/handle.js"
+  },
+  "bin": { "szczja": "companion/serve.js" },
+  "scripts": { "test": "node test/run.js" },
+  "engines": { "node": ">=22" }
+}

@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tests</title>
+<pre></pre>
+<script type="module">
+import { run } from './harness.js'
+import './all.js'
+const log = line => { document.querySelector('pre').append(`${line}\n`); console.log(line) }
+globalThis.result = await run(async name => (await fetch(`fixtures/${name}.json`)).json(), log)
+</script>

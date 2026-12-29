@@ -1,0 +1,48 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  runtimes:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        run: ['node test/run.js', 'bun test/run.js', 'deno run -A test/run.js']
+        include:
+          - { os: windows-latest, run: 'node test/run.js' }
+          - { os: macos-latest, run: 'node test/run.js' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - if: startsWith(matrix.run, 'bun')
+        uses: oven-sh/setup-bun@v2
+      - if: startsWith(matrix.run, 'deno')
+        uses: denoland/setup-deno@v2
+      - run: ${{ matrix.run }}
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { browser: [chromium, firefox, webkit] }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm install --no-save --no-package-lock playwright@1.66.1
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: node test/browser.mjs
+        env: { BROWSER: '${{ matrix.browser }}' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'shots-${{ matrix.browser }}', path: shots }
