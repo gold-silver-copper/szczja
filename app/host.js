@@ -81,9 +81,11 @@ async function talk(runtime) {
   const context = new AudioContext()
   let quiet
   try {
-    await startSound(context) // before the call, which costs money
-    const session = await runtime.talk('lead', { player: new SpeakerPlayer(context) })
-    quiet = await microphone(bytes => session.mic(bytes)).catch(error => { session.close('there is no microphone'); throw error })
+    // Both before the call, which costs money: a question about the microphone may wait for long.
+    let session
+    await startSound(context)
+    quiet = await microphone(bytes => session?.mic(bytes))
+    session = await runtime.talk('lead', { player: new SpeakerPlayer(context) })
     await shown(session)
   } finally { quiet?.(); context.close().catch(() => {}) }
 }

@@ -8,7 +8,7 @@ const { origin, close } = await serve()
 // A microphone and a permission that are not real, where the browser has them.
 const browser = await playwright[name].launch({
   chromium: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] },
-  firefox: { firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'media.autoplay.default': 0 } },
+  firefox: { firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'permissions.default.microphone': 1, 'media.autoplay.default': 0 } },
 }[name])
 const must = (holds, why) => { if (!holds) throw new Error(why) }
 let page
@@ -30,9 +30,16 @@ try {
       const { microphone, SpeakerPlayer, startSound } = await import('/src/host/browser-audio.js')
       const { PCM_24K } = await import('/src/providers/openai-realtime.js')
       const got = []
-      const stop = await microphone(piece => got.push(piece))
+      const stage = async (what, work) => {
+        console.log(`sound: ${what}`)
+        let timer
+        try { return await Promise.race([work, new Promise((_, reject) => { timer = setTimeout(reject, 15000, new Error(`Stuck in ${what}`)) })]) } finally { clearTimeout(timer) }
+      }
+      const media = await stage('getUserMedia', navigator.mediaDevices.getUserMedia({ audio: true }))
+      for (const track of media.getTracks()) track.stop()
+      const stop = await stage('microphone', microphone(piece => got.push(piece)))
       const context = new AudioContext()
-      await startSound(context)
+      await stage('loudspeaker', startSound(context))
       const player = new SpeakerPlayer(context)
       for (const reply of [1, 2]) player.play({ reply, ms: 1000, data: new Uint8Array(48000), format: PCM_24K })
       await new Promise(resolve => setTimeout(resolve, 1500))
