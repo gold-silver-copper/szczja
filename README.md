@@ -73,19 +73,24 @@ passes on a short list of requests.
 
 ## What is real
 
-| | Seen with the real provider | Shaped after a recording | Simulated only |
-| --- | --- | --- | --- |
-| OpenAI chat, tools, embeddings, image generation | yes | written | |
-| Image editing, vision, speech, transcription | yes | | |
-| Realtime voice, interruption, a tool in a call | yes, over a WebSocket | written | |
-| Two agents, memory, stop, restart from disk | yes, in Node | | |
-| A key behind the companion | yes, in Node | | |
-| Claude chat | no | written | |
-| Editing a picture through an agent | no | | yes |
-| Replacing the interface during a call | no | | yes |
-| Browser frame, microphone, loudspeaker | no | | no |
+| | Seen with the real provider | In CI |
+| --- | --- | --- |
+| OpenAI chat, tools, embeddings, image generation | yes, in Node | shaped after recordings |
+| Image editing | yes, in Node | against a made-up reply |
+| Vision, speech, transcription | yes, in Node | no |
+| Realtime voice, interruption, a tool in a call | yes, over a WebSocket in Node | shaped after a recording, and simulated |
+| Two agents, memory, stop, restart | yes, in Node | simulated |
+| A key behind the companion | yes, in Node | with a made-up provider |
+| Claude chat | no | shaped after recordings |
+| Editing a picture through an agent | no | simulated |
+| An agent replaces the interface during a call | no | simulated, in browsers |
+| The sandbox of the interface | | in browsers |
+| Microphone and loudspeaker in a page | no | fake devices, not in WebKit |
 
-"Written" means that a test replays events in the shape and timing of a recorded call.
-`node test/run.js` runs them, also with Bun and Deno, and `test/browser.mjs` runs them in a page.
+The real calls were a few small ones, made by hand with the scripts in `scripts/` and not repeated after
+later fixes. CI has no key and calls no model. "Shaped after a recording" means that a test replays events in
+the order and timing of a real call with made-up contents.
+
+`node test/run.js` runs the tests, also with Bun and Deno, and `test/browser.mjs` runs them in a page.
 
 [DESIGN.md](DESIGN.md) has the reasons and the known gaps.
