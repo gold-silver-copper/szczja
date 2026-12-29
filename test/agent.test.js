@@ -3,6 +3,8 @@ import { judge } from '../src/agent/state.js'
 import { equal, eventually, fails, ok, test, turn } from './harness.js'
 
 const never = () => new Promise(() => {})
+/** Where the agent `main` of the session `main` has its journal. */
+const OWN = 'agent:["main","main"]'
 const asks = (...calls) => ({ calls: calls.map(call => typeof call === 'string' ? { name: call } : call) })
 /** A model that goes through `replies`, one a request. */
 const inTurn = (...replies) => { let at = 0; return request => { const reply = replies[Math.min(at++, replies.length - 1)]; return typeof reply === 'function' ? reply(request) : reply } }
@@ -58,7 +60,7 @@ test('a write runs alone, in its place', async () => {
 test('a tool runs only once its start is on disk', async () => {
   const store = memoryStore()
   let known
-  const { runtime } = await open({ store, chat: inTurn(asks('write'), 'ok'), tools: [tool('write', async () => { known = (await store.read('journal:main')).at(-1) })] })
+  const { runtime } = await open({ store, chat: inTurn(asks('write'), 'ok'), tools: [tool('write', async () => { known = (await store.read(OWN)).at(-1) })] })
   await runtime.send('main', 'go')
   await runtime.idle('main')
   equal([known.type, known.name, known.writes], ['began', 'write', true])
@@ -73,7 +75,7 @@ test('a restart runs nothing again, says what may have happened and gives back w
   await first.runtime.send('main', 'and this', { mode: 'queue' })
   // The process dies here: only what was stored is left.
   const copy = memoryStore()
-  for (const fact of await store.read('journal:main')) await copy.append('journal:main', fact)
+  for (const log of ['journal:main', OWN]) for (const fact of await store.read(log)) await copy.append(log, fact)
   const next = await open({ store: copy, chat: ({ messages }) => JSON.stringify(messages), tools: [tool('write', () => { runs++ }), tool('later', () => { runs++ })] })
   equal(next.runtime.recalled, ['and this'])
   equal(runs, 1)
@@ -352,6 +354,298 @@ test('a journal says what each model read, and a changed one is noticed', async 
   equal((await verifyJournal(changed, tools)).length, 2)
   const settled = all.findIndex(({ type }) => type === 'ended')
   await fails(() => fold(all.toSpliced(settled, 0, all[settled])), 'journal')
+})
+
+/** Two agents, `a` and `b`, that each use a tool once for a message. */
+async function pair(store, more = {}) {
+  const provider = scripted({ chat: ({ messages }) => messages.at(-1).role === 'tool' ? 'done' : asks('write') })
+  const runtime = await openRuntime({ store, models: { main: provider.model('main') }, tools: [tool('write')], ...more })
+  for (const name of ['a', 'b']) await runtime.agent(name, { model: 'main', tools: ['write'], ...more.spec })
+  const said = async name => { await runtime.send(name, 'go'); await runtime.idle(name); return textOf(runtime.messages(name).at(-1)) }
+  return { runtime, said }
+}
+
+test('an agent whose journal cannot be written stops alone', async () => {
+  const store = memoryStore()
+  let full = false
+  const { runtime, said } = await pair({ ...store, append: async (log, fact) => { if (full && fact.agent === 'a') throw new Error('disk full'); return store.append(log, fact) } })
+  const told = []
+  runtime.watch(event => { if (event.type === 'broken') told.push(event.agent) })
+  equal(await said('a'), 'done')
+  full = true
+  await fails(runtime.send('a', 'more'), 'journal')
+  equal(told, ['a'])
+  equal(await said('b'), 'done')
+  await runtime.save('key', 1)
+  equal(await runtime.stop('a'), [])
+  await runtime.close()
+  equal(judgeJournal(await runtime.facts()), [])
+  full = false
+  const next = await pair(store)
+  equal([await next.said('a'), next.runtime.saved('key')], ['done', 1])
+  await next.runtime.close()
+})
+
+test('an agent whose journal waits holds up nobody else', async () => {
+  const held = heldStore(({ agent, kind }) => agent === 'a' && kind === 'tool')
+  const { runtime, said } = await pair(held.store)
+  const waits = said('a')
+  await eventually(() => held.go)
+  equal(await said('b'), 'done')
+  await runtime.save('key', 1)
+  ok(runtime.view().agents[0].open.length)
+  held.go()
+  equal(await waits, 'done')
+  await runtime.close()
+  const facts = await runtime.facts()
+  equal(judgeJournal(facts), [])
+  equal(await verifyJournal(facts, [tool('write')]), [])
+  crashEverywhere(facts)
+})
+
+test('a grant taken from the agent above while the start of a tool is written is gone when it would run', async () => {
+  let holds = false
+  const held = heldStore(({ agent, kind }) => holds && agent === 'child' && kind === 'tool')
+  let ran = 0
+  const { runtime, said } = await pair(held.store, { tools: [tool('write', () => { ran++ }, { needs: ['disk'] })], capabilities: { disk: 1 }, spec: { grants: ['disk'] } })
+  await runtime.agent('child', { model: 'main', tools: ['write'], grants: ['disk'], parent: 'a' })
+  await said('child')
+  equal(ran, 1)
+  holds = true
+  const waits = said('child')
+  await eventually(() => held.go)
+  await runtime.agent('a', { model: 'main' })
+  held.go()
+  await waits
+  equal(ran, 1)
+  const all = await runtime.facts()
+  equal(all.filter(({ type, of }) => type === 'ended' && all.some(({ n, kind }) => n === of && kind === 'tool')).map(({ outcome }) => outcome.ran ?? 'yes'), ['yes', 'no'])
+  await runtime.close()
+})
+
+test('if what they share cannot be written, all stop', async () => {
+  const store = memoryStore()
+  let runs = 0
+  const { runtime } = await pair({ ...store, append: async (log, fact) => { if (fact.type === 'saved') throw new Error('disk full'); return store.append(log, fact) } }, { tools: [tool('write', (_, { signal }) => { runs++; return new Promise((_, reject) => { signal.addEventListener('abort', () => reject(signal.reason)) }) })] })
+  await runtime.send('a', 'go')
+  await eventually(() => runs === 1)
+  const waits = fails(runtime.idle('a'), 'journal')
+  await fails(runtime.save('key', 1), 'journal')
+  await waits
+  await fails(runtime.send('b', 'go'), 'journal')
+  await runtime.close()
+  const next = await pair(store)
+  equal(await next.said('b'), 'done')
+  await next.runtime.close()
+  equal(judgeJournal(await next.runtime.facts()), [])
+})
+
+test('what an agent is told to be changes between two of its facts, and not beside one', async () => {
+  let holds = false
+  const held = heldStore(({ type }) => holds && type === 'agent')
+  const { runtime, said } = await pair(held.store)
+  holds = true
+  const changing = runtime.agent('a', { model: 'main', tools: ['write'], system: 'someone else' })
+  await eventually(() => held.go)
+  const waits = said('a')
+  equal(await said('b'), 'done')
+  held.go()
+  await changing
+  await waits
+  equal(await verifyJournal(await runtime.facts(), [tool('write')]), [])
+  await runtime.close()
+})
+
+test('a stop that waits for one agent leaves alone what another was given meanwhile', async () => {
+  const held = heldStore(({ agent, type }) => agent === 'a' && type === 'message')
+  let finish
+  const { runtime, said } = await pair(held.store, { tools: [tool('write', () => new Promise(resolve => { finish = resolve }))] })
+  await runtime.agent('child', { model: 'main', tools: ['write'], parent: 'a' })
+  const sent = runtime.send('a', 'go')
+  await eventually(() => held.go)
+  const stopped = runtime.stop('a')
+  for (let at = 0; at < 5; at++) await turn() // by now the child is stopped, which did nothing
+  const waits = said('child')
+  await eventually(() => finish)
+  held.go()
+  await sent
+  await stopped
+  finish('done')
+  equal(await waits, 'done')
+  equal(ends((await runtime.facts()).map((fact, at, all) => ({ ...fact, of: all.findIndex(({ n }) => n === fact.of) + 1 }))).at(-1), 'answered')
+  await runtime.close()
+})
+
+test('a session whose recovery fails is let go only once nothing more is written', async () => {
+  const store = memoryStore()
+  const first = await pair(store, { tools: [tool('write', never)] })
+  for (const name of ['a', 'b']) await first.runtime.send(name, 'go')
+  await eventually(() => first.runtime.view().agents.every(({ open }) => open.some(({ kind }) => kind === 'tool')))
+  const copy = memoryStore()
+  for (const log of ['journal:main', 'agent:["main","a"]', 'agent:["main","b"]']) for (const fact of await store.read(log)) await copy.append(log, fact)
+  let go
+  const options = { models: { main: scripted().model('main') }, tools: [tool('write')] }
+  const opening = openRuntime({ ...options, store: { ...copy, append: async (log, fact) => {
+    if (log.includes('"a"')) throw new Error('disk full')
+    if (!go) await new Promise(resolve => { go = resolve })
+    return copy.append(log, fact)
+  } } }).then(() => 'open', error => error.code)
+  await eventually(() => go)
+  for (let at = 0; at < 5; at++) await turn()
+  await fails(openRuntime({ ...options, store: copy }), 'busy')
+  go()
+  equal(await opening, 'journal')
+  const next = await openRuntime({ ...options, store: copy })
+  equal(judgeJournal(await next.facts()), [])
+  await next.close()
+  await first.runtime.close()
+})
+
+test('a session opens after a crash between any two writes of agents that work side by side', async () => {
+  const store = memoryStore()
+  const writes = []
+  // Each journal takes its own time, so what is on disk is not always what has the lower number.
+  const slow = { ...store, append: async (log, fact) => { for (let at = 0; at < (fact.agent === 'b' ? 3 : 0); at++) await turn(); await store.append(log, fact); writes.push([log, fact]) } }
+  const chat = ({ system, messages }) => messages.at(-1).role === 'tool' ? 'done' : asks(system === 'parent' ? 'ask' : 'write')
+  const options = { models: { main: scripted({ chat }).model('main') }, tools: [tool('ask', (_, { ask }) => ask('child', 'help')), tool('write')] }
+  const runtime = await openRuntime({ store: slow, ...options })
+  await runtime.agent('parent', { model: 'main', system: 'parent', tools: ['ask'] })
+  await runtime.agent('child', { model: 'main', tools: ['write'], parent: 'parent' })
+  await runtime.agent('b', { model: 'main', tools: ['write'] })
+  await Promise.all(['parent', 'b'].map(async name => { await runtime.send(name, 'go'); await runtime.idle(name) }))
+  await runtime.close()
+  ok(writes.some(([, { n }], at) => at && n < writes[at - 1][1].n), 'nothing was written out of order')
+  for (let kept = 0; kept <= writes.length; kept++) {
+    const disk = memoryStore()
+    for (const [log, fact] of writes.slice(0, kept)) await disk.append(log, fact)
+    let before
+    for (let time = 0; time < 2; time++) {
+      const recovering = []
+      const next = await openRuntime({ store: { ...disk, append: async (log, fact) => { recovering.push([log, fact]); return disk.append(log, fact) } }, ...options })
+      equal(judgeJournal(await next.facts()), [], `died after write ${kept}`)
+      for (let again = 1; again < recovering.length; again++) { // it died once more, while it recovered
+        const twice = memoryStore()
+        for (const [log, fact] of [...writes.slice(0, kept), ...recovering.slice(0, again)]) await twice.append(log, fact)
+        const last = await openRuntime({ store: twice, ...options })
+        equal(judgeJournal(await last.facts()), [], `died after write ${kept} and ${again} of the recovery`)
+        await last.close()
+      }
+      if (time) equal(next.view(), before, `died after write ${kept}, and the second start differs`)
+      before = next.view()
+      await next.close()
+    }
+  }
+})
+
+test('a history that is read while agents write holds together, and a session has one name', async () => {
+  const store = memoryStore()
+  const slow = { ...store, read: async log => { const facts = await store.read(log); await turn(); return facts } }
+  const { runtime, said } = await pair(slow, { session: 1 })
+  let busy = true
+  const work = Promise.all(['a', 'b'].map(async name => { for (let at = 0; at < 10; at++) await said(name) })).finally(() => { busy = false })
+  while (busy) {
+    const facts = await runtime.facts()
+    equal(judgeJournal(facts, { whole: false }), [])
+    equal(await verifyJournal(facts, [tool('write')]), [])
+  }
+  await work
+  const before = runtime.view()
+  await runtime.close()
+  const next = await openRuntime({ store, session: '1', models: { main: scripted().model('main') }, tools: [tool('write')] })
+  equal(next.view(), before)
+  await next.close()
+})
+
+test('a session is let go only once nothing more is written, also if what they share is broken', async () => {
+  const store = memoryStore()
+  let go
+  const { runtime } = await pair({ ...store, append: async (log, fact) => {
+    if (fact.type === 'saved') throw new Error('disk full')
+    if (fact.type === 'message') await new Promise(resolve => { go = resolve })
+    return store.append(log, fact)
+  } })
+  const sent = runtime.send('a', 'go').catch(() => {})
+  await eventually(() => go)
+  await fails(runtime.save('key', 1), 'journal')
+  const closed = runtime.close()
+  for (let at = 0; at < 5; at++) await turn()
+  await fails(openRuntime({ store, models: {} }), 'busy')
+  go()
+  await sent
+  await closed
+  const next = await pair(store)
+  equal(judgeJournal(await next.runtime.facts()), [])
+  await next.runtime.close()
+})
+
+test('nothing follows in a step during which what they share broke', async () => {
+  const store = memoryStore()
+  let go
+  const { runtime } = await pair({ ...store, append: async (log, fact) => {
+    if (fact.type === 'saved') throw new Error('disk full')
+    if (fact.type === 'message') await new Promise(resolve => { go = resolve })
+    return store.append(log, fact)
+  } })
+  const sent = fails(runtime.send('a', 'go'), 'journal')
+  await eventually(() => go)
+  await fails(runtime.save('key', 1), 'journal')
+  go()
+  await sent
+  equal((await store.read('agent:["main","a"]')).map(({ type }) => type), ['message'])
+  await runtime.close()
+})
+
+test('a journal with a fact that has no number of its own is refused', async () => {
+  for (const n of [undefined, 'x', 1.5, 1]) {
+    const store = memoryStore()
+    const { runtime, said } = await pair(store)
+    await said('a')
+    await runtime.close()
+    await store.append('agent:["main","a"]', { type: 'message', agent: 'a', mode: 'inform', by: 'user', parts: [{ type: 'text', text: 'x' }], n })
+    await fails(pair(store), 'journal')
+    await fails(pair(store), 'journal') // and it is not left locked
+  }
+})
+
+test('a session from before agents had journals of their own goes on', async () => {
+  const { runtime, said } = await pair(memoryStore())
+  await said('a')
+  await said('b')
+  await runtime.save('key', 1)
+  const talks = one => ['a', 'b'].map(name => one.messages(name))
+  const before = talks(runtime)
+  const old = memoryStore()
+  // As that program wrote them: without the mark, which was the first, and named by their places.
+  const all = (await runtime.facts()).slice(1).map(({ n, ...fact }) => {
+    for (const key of ['of', 'parent', 'reply', 'turn', 'message', 'asker']) if (fact[key] !== undefined) fact[key]--
+    return fact
+  })
+  for (const fact of all) await old.append('journal:main', fact)
+  await runtime.close()
+  const open = (store = old) => openRuntime({ store, models: { main: scripted({ chat: () => 'still here' }).model('main') }, tools: [tool('write')] })
+  for (let kept = 0; kept <= all.length; kept++) { // also one that the program from before left open
+    const cut = memoryStore()
+    for (const fact of all.slice(0, kept)) await cut.append('journal:main', fact)
+    for (let time = 0; time < 2; time++) {
+      const some = await open(cut)
+      equal(judgeJournal(await some.facts()), [], `it had ${kept} facts`)
+      await some.close()
+    }
+  }
+  let next = await open()
+  equal(talks(next), before)
+  equal((await old.read('journal:main')).filter(({ type }) => type === 'apart').length, 1)
+  equal(next.saved('key'), 1)
+  await next.send('a', 'and now?')
+  await next.idle('a')
+  await next.save('key', 2)
+  const after = next.view()
+  await next.close()
+  next = await open()
+  equal([next.view(), next.saved('key')], [after, 2])
+  equal(textOf(next.messages('a').at(-1)), 'still here')
+  equal(judgeJournal(await next.facts()), [])
+  await next.close()
 })
 
 test('the state after a restart is the state before it', async () => {
@@ -908,6 +1202,7 @@ test('the laws of a journal notice each planted mistake', async () => {
   const laws = facts => judgeJournal(facts).map(({ law }) => law)
   ok(laws(good.toSpliced(at('ended'), 1)).includes('ends-once'))
   ok(laws([...good, good.at(-1)]).includes('ends-once'))
+  ok(laws([...good, good.at(-1)]).includes('one-number-each'))
   const call = good.find(({ kind }) => kind === 'tool')
   ok(laws([...good, call]).includes('nothing-after-the-end'))
   ok(laws([...good, call]).includes('one-result-per-call'))

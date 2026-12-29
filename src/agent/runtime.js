@@ -20,9 +20,11 @@ const refused = message => ({ ok: false, ran: 'no', error: { code: 'refused', me
 const schemas = tools => tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
 
 /**
- * Agents that share one journal. Everything an agent does is a span, and every span takes one path:
+ * Agents that work side by side. Everything an agent does is a span, and every span takes one path:
  * plugins prepare it, gates decide on it, it is written down, it runs, plugins review what came of
- * it, and that is written down. What the journal holds is what happened; the rest is a view.
+ * it, and that is written down. What the journals hold is what happened; the rest is a view. Each agent has a
+ * journal of its own, so one that cannot be written, or waits, stops that agent and no other. Who there is,
+ * what they may do and what is saved is in one that they share, and if that cannot be written all stop.
  *
  *   tool     { name, description, parameters, writes = true, needs = [], run(args, ctx) }
  *   plugin   { name, prepare?(span, ctx), gate?(span, ctx), review?(span, outcome, ctx) }
@@ -37,12 +39,24 @@ export async function openRuntime({
   const named = new Map(tools.map(tool => [tool.name, tool]))
   if (named.size < tools.length) throw new RigError('setup', 'Two tools have the same name')
   if (!(maxSteps >= 1)) throw new RigError('setup', 'A turn needs a step')
-  const journal = `journal:${session}`
+  const journalOf = name => name ? `agent:${JSON.stringify([`${session}`, name])}` : `journal:${session}`
   const release = await store.lock(`session:${session}`)
   let state
-  /** Why nothing can be written any more, or null. */
-  let broken = null
-  let changed = Promise.withResolvers()
+  /** The number of the newest fact, also while it is being written and does not count yet. */
+  let given = 0
+  /** The numbers of facts that are being written now, or that perhaps were and never count here. */
+  const unsure = new Set()
+  /** Why nothing at all can be written any more, or null. */
+  let shut = null
+  /**
+   * What is written one after the other: a lane for each agent, and '' for what they share. `broken` says why
+   * nothing can be written in it any more. Lanes never wait for each other.
+   */
+  const lanes = new Map()
+  function lane(name) {
+    if (!lanes.has(name)) lanes.set(name, { name, queue: oneByOne(), broken: null, changed: Promise.withResolvers() })
+    return lanes.get(name)
+  }
   /** What a stop reaches: { agent, stop(why) } for each turn, for the tools of a call and for each operation outside both. */
   const roots = new Set()
   /** What ends each voice call, by agent. */
@@ -53,53 +67,64 @@ export async function openRuntime({
   /** Replies that stream now, by the number of their request. They are not facts until they end. */
   const partials = new Map()
   const { tell, listen } = outlet()
-  const queue = oneByOne()
-  const complain = error => { if (!broken) console.error(error) }
+  const complain = error => { if (!['journal', 'closed'].includes(error?.code)) console.error(error) } // those are told
 
   // --- the journal
 
-  async function write(made) {
-    const fact = freeze(plain({ ...made, time: Date.now() }))
+  async function write(at, made) {
+    if (shut ?? at.broken) throw shut ?? at.broken // also between two facts of one step
+    const fact = freeze(plain({ ...made, n: given + 1, time: Date.now() }))
     const count = judge(state, fact)
-    try { await store.append(journal, fact) } catch (error) {
-      // Nobody knows whether it was written, so nothing may follow it. A restart reads the truth.
-      broken = new RigError('journal', `The journal cannot be written: ${error.message}`, { cause: error })
-      for (const { stop } of [...roots]) stop(broken)
-      for (const call of calls.values()) call.abort(broken)
-      changed.resolve()
-      tell({ type: 'broken', message: broken.message })
-      throw broken
+    given = fact.n
+    unsure.add(given)
+    try { await store.append(journalOf(at.name), fact) } catch (error) {
+      // Nobody knows whether it was written, so nothing may follow it there. A restart reads the truth.
+      at.broken = new RigError('journal', `The journal of ${at.name || 'the session'} cannot be written: ${error.message}`, { cause: error })
+      // What is shared says who may do what. If that is in doubt, nobody goes on.
+      if (!at.name) shut = at.broken
+      const isHit = name => !at.name || name === at.name
+      for (const { agent, stop } of [...roots]) if (isHit(agent)) stop(at.broken)
+      for (const [agent, call] of calls) if (isHit(agent)) call.abort(at.broken)
+      for (const one of at.name ? [at] : lanes.values()) one.changed.resolve()
+      tell({ type: 'broken', agent: at.name || undefined, message: at.broken.message })
+      throw at.broken
     }
+    unsure.delete(fact.n)
     count()
-    tell({ type: 'fact', n: state.n, fact })
-    return { ...fact, n: state.n }
+    tell({ type: 'fact', n: fact.n, fact })
+    return fact
   }
 
   /**
-   * Writes facts, one, several or none, and resolves with them. A function is given the state in which
-   * its facts will be judged, and nothing comes between. If that leaves the agent that `waker()` names
-   * with something to do, its turn begins in the same step.
+   * Writes facts of the agent `name`, or shared ones for '': one, several or none, and resolves with them. A
+   * function is given the state in which its facts will be judged, and no other of that lane comes between.
+   * If `wake()` holds and that leaves the agent with something to do, its turn begins in the same step.
    */
-  const emit = (make, waker) => queue(async () => {
-    if (broken) throw broken
-    const facts = []
-    for (const fact of [await (typeof make === 'function' ? make(state) : make) ?? []].flat()) facts.push(await write(fact))
-    const agent = !closing && waker?.()
-    if (agent && wakes(state, agent)) turn(await write({ type: 'began', kind: 'turn', agent })).catch(complain)
-    if (facts.length) { changed.resolve(); changed = Promise.withResolvers() }
-    return facts
-  })
+  function emit(name, make, wake) {
+    const at = lane(name)
+    return at.queue(async () => {
+      if (shut ?? at.broken) throw shut ?? at.broken
+      const facts = []
+      for (const fact of [await (typeof make === 'function' ? make(state) : make) ?? []].flat()) facts.push(await write(at, fact))
+      if (!closing && wake?.() && wakes(state, name)) turn(await write(at, { type: 'began', kind: 'turn', agent: name })).catch(complain)
+      if (facts.length) { at.changed.resolve(); at.changed = Promise.withResolvers() }
+      return facts
+    })
+  }
 
-  /** Resolves with what `test(state)` gives once that is something. */
-  async function when(test, signal) {
+  /** Resolves with what `test(state)` gives once that is something. It looks again after each fact of `name`. */
+  async function when(name, test, signal) {
     while (true) {
-      const { promise } = changed
+      const { promise } = lane(name).changed
       let found
-      await emit(state => { found = test(state) })
+      await emit(name, state => { found = test(state) })
       if (found) return found
       await until(signal, promise)
     }
   }
+  /** Resolves once nothing for which `test(span)` holds is open for `name`, or can be written of it any more. */
+  const settled = (name, test) => when(name, state => ![...state.open.values()].some(span => span.agent === name && test(span)))
+    .catch(error => { if (!lane(name).broken) throw error })
 
   // --- spans. A scope is { n, agent, signal, begun }: `begun` is what runs in it now.
 
@@ -158,7 +183,7 @@ export async function openRuntime({
         can: grant => isGranted(state, agent, grant),
         messages: () => project(agentOf(state, agent)),
         saved, savedKeys,
-        save: (key, value) => hold(scope, emit(() => {
+        save: (key, value) => hold(scope, emit('', () => {
           scope.signal.throwIfAborted()
           return { type: 'saved', key, value }
         })),
@@ -194,7 +219,7 @@ export async function openRuntime({
     }
 
     // It counts as begun once that is written down, so a crash can never hide that it ran.
-    const [began] = await emit(async state => {
+    const [began] = await emit(agent, async state => {
       signal.throwIfAborted()
       const no = judged(state) // a gate may have taken long, and what it allowed or answered may not be allowed now
       if (no && decided?.ok !== false) [decided, by] = [no, 'kernel']
@@ -202,7 +227,8 @@ export async function openRuntime({
     })
     if (began.outcome) return began
 
-    let outcome = await run(began, signal, scope => work(began.input, scope), salvage)
+    // While that was written an agent above it may have lost a grant, which is written elsewhere.
+    let outcome = judged(state) ?? await run(began, signal, scope => work(began.input, scope), salvage)
     for (const plugin of plugins) {
       if (!plugin.review) continue
       try {
@@ -214,7 +240,7 @@ export async function openRuntime({
         console.error(error)
       }
     }
-    await emit({ type: 'ended', of: began.n, outcome })
+    await emit(agent, { type: 'ended', of: began.n, outcome })
     return { ...began, outcome }
   }
 
@@ -238,7 +264,7 @@ export async function openRuntime({
       let all = true
       let question // A turn answers one at most, so its last reply is for the one who asked and nobody else.
       for (let step = 0; step < maxSteps; step++) {
-        await emit(state => {
+        await emit(agent, state => {
           scope.signal.throwIfAborted()
           const { waiting } = agentOf(state, agent)
           if (!step) {
@@ -263,7 +289,7 @@ export async function openRuntime({
       }
       throw new RigError('steps', `It took more than ${maxSteps} steps.`)
     }))
-    await emit({ type: 'ended', of: n, outcome }, () => agent)
+    await emit(agent, { type: 'ended', of: n, outcome }, () => true)
   }
 
   async function chat(scope) {
@@ -333,16 +359,16 @@ export async function openRuntime({
   }
 
   async function question({ n: asker, agent, signal }, child, message) {
-    const [{ n }] = await emit(() => {
+    const [{ n }] = await emit(child, () => {
       signal.throwIfAborted()
       return { type: 'message', agent: child, mode: 'join', by: agent, asker, parts: parts(message) }
-    }, () => signal.aborted ? null : child)
+    }, () => !signal.aborted)
     try {
-      const { error, ...answer } = await when(state => answerTo(agentOf(state, child), n), signal)
+      const { error, ...answer } = await when(child, state => answerTo(agentOf(state, child), n), signal)
       if (error) throw new RigError('agent', `${child} gave no answer. ${error}`)
       return answer
     } finally { // nobody waits for it any more, so it is not asked for
-      await emit(state => agentOf(state, child).waiting.some(one => one.n === n) ? { type: 'recalled', agent: child, message: n } : null).catch(() => {})
+      await emit(child, state => agentOf(state, child).waiting.some(one => one.n === n) ? { type: 'recalled', agent: child, message: n } : null).catch(() => {})
     }
   }
 
@@ -350,7 +376,7 @@ export async function openRuntime({
 
   const saved = key => state.saved.get(key)
   const savedKeys = () => [...state.saved.keys()]
-  const save = (key, value) => emit({ type: 'saved', key, value })
+  const save = (key, value) => emit('', { type: 'saved', key, value })
 
   /**
    * Stops `names` and all below them, whatever their tools do. A call goes on, without its tools.
@@ -358,19 +384,21 @@ export async function openRuntime({
    */
   async function halt(names, why) {
     const reached = name => names.some(top => isBelow(state, name, top))
-    const cut = () => { for (const { agent, stop } of [...roots]) if (reached(agent)) stop(stopped(why)) }
-    cut() // at once, and again for what is just being written down
-    let back
-    let going
-    await emit(state => {
-      cut()
-      const agents = [...state.agents.values()].filter(({ name }) => reached(name))
-      going = [...state.open.values()].filter(({ kind, agent }) => kind !== 'voice' && reached(agent)).map(({ n }) => n)
-      back = unseen(agents).map(textOf)
-      return recall(agents)
-    })
-    await when(state => !going.some(n => state.open.has(n)))
-    return back
+    const cut = test => { for (const { agent, stop } of [...roots]) if (test(agent)) stop(stopped(why)) }
+    cut(reached) // at once, and below again for what is just being written down
+    const back = []
+    // Each by itself, so none waits for another.
+    await Promise.all([...state.agents.values()].filter(({ name }) => reached(name)).map(async one => {
+      let going = []
+      await emit(one.name, state => {
+        cut(agent => agent === one.name)
+        going = [...state.open.values()].filter(({ kind, agent }) => kind !== 'voice' && agent === one.name).map(({ n }) => n)
+        back.push(...unseen([one]))
+        return recall([one])
+      }).catch(error => { if (!lane(one.name).broken) throw error })
+      await settled(one.name, ({ n }) => going.includes(n))
+    }))
+    return back.sort((a, b) => a.n - b.n).map(textOf)
   }
 
   /**
@@ -379,10 +407,10 @@ export async function openRuntime({
    */
   async function talk(agent, { player, setup = {}, signal } = {}) {
     enter()
-    const { spec, log } = agentOf(state, agent)
+    let { spec, log } = agentOf(state, agent)
     if (!spec.voice) throw new RigError('unsupported', `${agent} has no voice model`)
     if (calls.has(agent)) throw new RigError('busy', `${agent} is on a call`)
-    const model = modelOf(spec.voice)
+    modelOf(spec.voice)
     const end = new AbortController()
     const either = AbortSignal.any([end.signal, ...signal ? [signal] : []])
     let tools = new AbortController()
@@ -393,12 +421,14 @@ export async function openRuntime({
     let n
     try {
       // Written down before anyone is called, as with everything that reaches out.
-      [{ n }] = await emit(() => {
+      [{ n }] = await emit(agent, () => {
         either.throwIfAborted()
+        spec = agentOf(state, agent).spec // it may have been changed meanwhile
+        modelOf(spec.voice)
         return { type: 'began', kind: 'voice', agent, name: spec.voice }
       })
       either.throwIfAborted()
-      const dialled = call(model, 'voice', {
+      const dialled = call(modelOf(spec.voice), 'voice', {
         ...setup, instructions: spec.system, history: project({ log }), tools: schemas(spec.tools.map(name => named.get(name))),
       }, { player, artifacts, signal: either })
       const session = await until(either, dialled).catch(error => {
@@ -414,7 +444,7 @@ export async function openRuntime({
       session.listen(event => {
         const { type, reply, call, name, args } = event
         tell({ type: 'voice', agent, event: type === 'call' ? { type, reply, call, name } : event })
-        for (const fact of spoken(event)) emit({ ...fact, agent }).catch(complain)
+        for (const fact of spoken(event)) emit(agent, { ...fact, agent }).catch(complain)
         if (type !== 'call') return
         const scope = { n, agent, begun, signal: AbortSignal.any([end.signal, tools.signal]) }
         const asked = { parts: [{ type: 'call', args: args ?? '' }] }
@@ -426,12 +456,12 @@ export async function openRuntime({
       session.closed.then(async why => {
         end.abort(stopped('the call ended'))
         await Promise.allSettled(begun)
-        await emit({ type: 'ended', of: n, outcome: { ok: true, value: { why } } })
+        await emit(agent, { type: 'ended', of: n, outcome: { ok: true, value: { why } } })
       }).catch(complain).finally(over)
       return session
     } catch (error) {
       const why = either.aborted ? { code: 'stopped', message: `It was stopped: ${either.reason?.message}.` } : report(error)
-      if (n !== undefined) await emit({ type: 'ended', of: n, outcome: { ok: false, ran: 'no', error: why } }).catch(complain)
+      if (n !== undefined) await emit(agent, { type: 'ended', of: n, outcome: { ok: false, ran: 'no', error: why } }).catch(complain)
       over()
       throw error
     }
@@ -442,17 +472,44 @@ export async function openRuntime({
     for (const call of calls.values()) call.abort(stopped('the program ended'))
     try {
       back = await halt([...state.agents.keys()], 'the program ended')
-      await when(state => !state.open.size)
+      await Promise.all([...state.agents.keys()].map(name => settled(name, () => true)))
+      await emit('', null)
     } catch (error) { complain(error) }
-    broken ??= new RigError('closed', 'The session is closed')
+    shut ??= new RigError('closed', 'The session is closed')
+    await Promise.all([...lanes.values()].map(({ queue }) => queue(() => {}))) // what is being written ends while the session is still ours
     await release()
     return back
   }
 
-  try { state = fold((await store.read(journal)).map(fact => freeze(fact))) } catch (error) { await release(); throw error }
+  /**
+   * All facts that count now, or up to `newest`, in the order of their numbers. One without a number is from
+   * before agents had journals.
+   */
+  async function facts(newest = given) {
+    const not = new Set(unsure)
+    const shared = (await store.read(journalOf(''))).map((fact, at) => ({ n: at + 1, ...fact }))
+    const names = new Set(shared.filter(({ type }) => type === 'agent').map(({ agent }) => agent))
+    const own = await Promise.all([...names].map(async name => (await store.read(journalOf(name))).map(fact => ({ n: null, ...fact })))) // which is refused
+    return [shared, ...own].flat().filter(({ n }) => !(n > newest) && !not.has(n)).sort((a, b) => a.n - b.n)
+  }
+
+  let before
+  try { state = fold(before = (await facts(Infinity)).map(fact => freeze(fact))) } catch (error) { await release(); throw error }
   /** What was typed before a crash and no model saw. It is the user's again. */
   const recalled = unseen([...state.agents.values()]).map(textOf)
-  try { await emit(recovery) } catch (error) { await release(); throw error }
+  given = state.n
+  try {
+    if (!before.some(({ type }) => type === 'apart')) await emit('', { type: 'apart' })
+    const left = recovery(state).map(fact => ({ fact, name: fact.agent ?? state.open.get(fact.of).agent }))
+    // What goes back to the user is recalled last, so it is not lost if something else cannot be written.
+    for (const isLast of [false, true]) {
+      const now = Map.groupBy(left.filter(({ fact }) => (fact.type === 'recalled') === isLast), ({ name }) => name)
+      // All of them, also if one fails: nothing may be written any more once the session is let go.
+      const done = await Promise.allSettled([...now].map(([name, some]) => emit(name, some.map(({ fact }) => fact))))
+      const failed = done.find(({ status }) => status === 'rejected')
+      if (failed) throw failed.reason
+    }
+  } catch (error) { await release(); throw error }
 
   return {
     artifacts, recalled, saved, savedKeys, save, talk,
@@ -462,7 +519,9 @@ export async function openRuntime({
       enter()
       for (const one of [model, voice]) if (one !== undefined) modelOf(one)
       for (const tool of tools) if (!named.has(tool)) throw new RigError('tool', `There is no tool ${tool}`)
-      await emit({ type: 'agent', agent: name, spec: { model, voice, system, tools, grants, options, parent } })
+      if (!name) throw new RigError('fact', 'An agent needs a name')
+      // Its own journal waits meanwhile, so the numbers say what it did before the change and what after.
+      await lane(name).queue(() => emit('', { type: 'agent', agent: name, spec: { model, voice, system, tools, grants, options, parent } }))
     },
 
     /**
@@ -471,7 +530,7 @@ export async function openRuntime({
      */
     async send(agent, message, { mode = 'join', by = 'user' } = {}) {
       enter()
-      const [{ n }] = await emit({ type: 'message', agent, mode, by, parts: parts(message) }, () => agent)
+      const [{ n }] = await emit(agent, { type: 'message', agent, mode, by, parts: parts(message) }, () => true)
       return n
     },
     async stop(agent, why = 'the user stopped it') {
@@ -479,7 +538,7 @@ export async function openRuntime({
       return halt([agent], why)
     },
     /** Resolves once `agent` has nothing left to do. */
-    idle: async agent => { await when(state => !openOf(state, agent, 'turn')) },
+    idle: async agent => { await when(agent, state => !openOf(state, agent, 'turn')) },
 
     /** Runs one operation for `agent` outside any turn, such as to fill its memory. */
     async call(agent, kind, request, { signal } = {}) {
@@ -489,7 +548,7 @@ export async function openRuntime({
 
     /** Calls `listener` with each fact (`fact`) and each piece of a reply (`delta`) from now on. */
     watch: listen,
-    facts: () => store.read(journal),
+    facts: () => facts(),
     messages: agent => project(agentOf(state, agent)),
     /** All there is to show, as plain data. With `watch` in the same step, nothing is missed or doubled. */
     view: () => structuredClone({

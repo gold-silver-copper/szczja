@@ -74,7 +74,7 @@ export async function verifyJournal(facts, tools = []) {
   const state = newState()
   const differ = []
   for (const fact of facts) {
-    if (fact.request && await digest(requestOf(state.agents.get(fact.agent), fact.input, schemas)) !== fact.request) differ.push(state.n + 1)
+    if (fact.request && await digest(requestOf(state.agents.get(fact.agent), fact.input, schemas)) !== fact.request) differ.push(fact.n ?? state.n + 1)
     judge(state, fact)()
   }
   return differ

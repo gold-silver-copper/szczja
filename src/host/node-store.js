@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, open, readFile, rename, rm, truncate } from 'node:fs/promises'
 import { join } from 'node:path'
 import { RigError } from '../errors.js'
+import { oneByOne } from '../time.js'
 
 const missing = error => { if (error.code !== 'ENOENT') throw error }
 const alive = pid => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
@@ -11,6 +12,12 @@ export async function directoryStore(folder) {
   await mkdir(folder, { recursive: true, mode: 0o700 })
   const path = (kind, key) => join(folder, `${kind}-${createHash('sha256').update(key).digest('hex').slice(0, 40)}`)
   const logs = new Map()
+  const queues = new Map()
+  /** Reads and writes of one log wait for each other, or a read could take a line that is being written for a torn one. */
+  function inTurn(log, work) {
+    if (!queues.has(log)) queues.set(log, oneByOne())
+    return queues.get(log)(work)
+  }
 
   async function durable(file, data) {
     const handle = await open(file, 'w', 0o600)
@@ -46,8 +53,8 @@ export async function directoryStore(folder) {
       await seal()
     },
 
-    read: load,
-    async append(log, record) {
+    read: log => inTurn(log, () => load(log)),
+    append: (log, record) => inTurn(log, async () => {
       if (!logs.has(log)) await load(log)
       const known = logs.get(log)
       const line = Buffer.from(`${JSON.stringify(record)}\n`)
@@ -61,7 +68,7 @@ export async function directoryStore(folder) {
       } finally { await handle.close() }
       known.size += line.length
       if (fresh) await seal()
-    },
+    }),
 
     /** One process at a time. The lock of a process that died is taken over. */
     async lock(name) {
