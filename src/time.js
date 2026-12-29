@@ -23,7 +23,7 @@ export async function sleep(ms, signal) {
 
 /**
  * Returns a function to await in a loop that may never have to wait. Once the loop has kept the thread for
- * `ms`, everything else gets its turn first. A loop that waits by itself is not held up.
+ * `ms`, everything else gets its turn first. A loop that waits by itself is hardly held up.
  */
 export function breather(ms = 8) {
   let since

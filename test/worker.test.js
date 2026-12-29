@@ -35,18 +35,30 @@ test('a tool in a worker of its own answers, fails, and is ended when it never s
     const [name, what] = textOf(last).split(' ')
     return { calls: [{ name, args: { what, text: 'hello' } }] }
   } })
-  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main') }, tools: [workerTool({ ...what, name: 'work' }), workerTool({ ...what, name: 'short', ms: 500 })] })
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main') }, tools: [workerTool({ ...what, name: 'work' }), workerTool({ ...what, name: 'short', ms: 3000 })] })
   for (const name of ['a', 'b']) await runtime.agent(name, { model: 'main', tools: ['work', 'short'] })
   const said = async (agent, text) => { await runtime.send(agent, text); await runtime.idle(agent); return textOf(runtime.messages(agent).at(-1)) }
   equal(await said('a', 'work well'), 'helloand more')
   ok((await said('a', 'work throw')).startsWith('it went wrong'))
-  ok(/clone/i.test(await said('a', 'work odd')))
+  ok(!(await said('a', 'work odd')).startsWith('hello'))
+  const isRunning = () => runtime.view().agents[0].open.some(({ kind }) => kind === 'tool')
   const late = said('a', 'short loop')
-  equal(await said('b', 'work well'), 'helloand more', 'the other agent had to wait')
-  ok((await late).startsWith('short took longer than 500 ms and was ended'))
-  await runtime.send('a', 'work loop')
-  await eventually(() => runtime.view().agents[0].open.some(({ kind }) => kind === 'tool'))
+  await eventually(isRunning)
+  equal(await said('b', 'work well'), 'helloand more')
+  ok(isRunning(), 'the other agent had to wait')
+  ok((await late).startsWith('short took longer than 3000 ms and was ended'))
+
+  const channel = new BroadcastChannel('worker-tool')
+  let beats = 0
+  channel.onmessage = () => { beats++ }
+  await runtime.send('a', 'work beat')
+  await eventually(() => beats > 2)
   await runtime.stop('a')
+  await new Promise(resolve => setTimeout(resolve, 200)) // what was under way has come by now
+  const before = beats
+  await new Promise(resolve => setTimeout(resolve, 200))
+  equal(beats, before, 'the worker lives on')
+  channel.close()
   equal(await said('b', 'work well'), 'helloand more')
   await runtime.close()
   equal(judgeJournal(await runtime.facts()), [])

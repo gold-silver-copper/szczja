@@ -16,11 +16,12 @@ export const workerTool = ({ module, ms = 60_000, ...tool }) => ({
     const { promise, resolve, reject } = Promise.withResolvers()
     const worker = await start(new URL('./tool-worker.js', import.meta.url), resolve, reject)
     try {
+      signal?.throwIfAborted() // it may have been stopped while the worker was made
       worker.postMessage({ module: String(module), args })
       const { value, error } = await within(ms, until(signal, promise), `${tool.name} took longer than ${ms} ms and was ended`)
       if (error !== undefined) throw new Error(error)
       return value
-    } finally { worker.terminate() }
+    } finally { await worker.terminate() }
   },
 })
 
