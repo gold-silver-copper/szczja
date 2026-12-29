@@ -85,6 +85,7 @@ passes on a short list of requests.
 | Editing a picture through an agent | no | simulated |
 | An agent replaces the interface during a call | no | simulated, in browsers |
 | The sandbox of the interface | | in browsers |
+| Agents and a call while the page is frozen | no | simulated, in browsers |
 | Microphone and loudspeaker in a page | no | fake devices, not in WebKit |
 
 The real calls were a few small ones, made by hand with the scripts in `scripts/` and not repeated after

@@ -66,6 +66,23 @@ catalogues, background work, footprints finer than read or write.
 - An account need not have the model a tape was recorded with, and a refusal for that looks like any
   other. A test of a refusal has to read the reason.
 
+## The page and its worker
+
+`app/worker.js` holds the runtime, the journal, the calls and the token. The page holds what only a page
+can: the frames, the sound devices and the user's answers. The runtime did not change for it.
+
+- An interface talks to the worker through a port of its own. The page's channel is another one, so an
+  interface cannot answer an approval, start a call or change a version.
+- The worker's policy, sent as a header, lets it reach its own origin and OpenAI and nothing else.
+- Sound goes between the worker and the audio thread. The audio thread tells the time, so `heard` stays
+  true while the page is stuck.
+- The page says every second that it is alive. If it stops, the worker marks the live version, and takes
+  the mark back if the page goes on. A mark that is left means that the page never came back, and the next
+  start goes to the version before. A version that freezes during its test is told apart by `app:trial`.
+
+`test/frozen.mjs` freezes the interface and then the page for four seconds each, in every browser, and
+prints how long each thing had to wait.
+
 ## What a reviewer found
 
 An independent reading, before and after the first green run, found thirteen defects that no test
@@ -73,10 +90,17 @@ noticed, and one test that could not fail. The worst: `frame.html` trusted whoev
 another website could have run code in the application's own origin. It now refuses to start unless it
 is sandboxed, and the companion says so in a header. Each defect that can be tested has a test.
 
+## Firefox and `outputLatency`
+
+Firefox before 164 can lock its page for ever on Linux when asked for `AudioContext.outputLatency` while sound
+starts ([bug 2087988](https://bugzilla.mozilla.org/show_bug.cgi?id=2087988)). In CI, sound code that asked hung in 23
+of 112 trials and the same without the question in 0 of 56, so those versions are not asked. What was heard
+is overstated there by the device's delay.
+
 ## Known gaps
 
-- **A frozen interface can freeze the host** in a browser that runs both on one thread, and with it
-  the call. The runtime would have to move to a worker; its port already allows that. It has not been done.
+- **A frozen page cannot hang up or answer.** Its call goes on in the worker, but the buttons are the page's.
+  The call ends by itself after two minutes. What else stops with the page in which browser is below.
 - **The frame's network is closed to fetch, sockets, navigation and pictures, but perhaps not to WebRTC.** The
   constructor is removed and the policy blocks it where a browser knows how, yet an empty frame inside the
   frame may bring it back. A hostile interface could send out what it is shown. It is shown no key.

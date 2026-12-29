@@ -48,7 +48,10 @@ export class Supervisor {
     return run
   }
 
-  /** Starts the version that was live, or the last one before it that still starts. */
+  /**
+   * Starts the version that was live, or the last one before it that still starts. Whoever watches the
+   * page sets `app:frozen` to the version that froze it, and takes that back if the page goes on.
+   */
   boot() {
     return this.#alone(async () => {
       if (!await this.#store.get('app:live')) await this.#publish(await this.#record('Original', this.#seed, null))
@@ -57,10 +60,13 @@ export class Supervisor {
         await this.#store.delete('app:trial')
         this.notice = `The change "${trial}" never finished its test: it froze the page, or the page was closed. It did not go live.`
       }
+      const frozen = await this.#store.get('app:frozen')
+      await this.#store.delete('app:frozen')
       let id = await this.#store.get('app:live')
       while (id) {
         const version = await this.#store.get(`app:version:${id}`)
-        const problem = version ? await this.#swap(version) : 'its files are gone'
+        // The first version is started all the same: there is nothing else to go back to.
+        const problem = id === frozen && version?.parent ? 'it froze the page' : version ? await this.#swap(version) : 'its files are gone'
         if (!problem) {
           if (await this.#store.get('app:live') !== id) await this.#store.set('app:live', id)
           return id

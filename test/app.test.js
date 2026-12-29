@@ -68,6 +68,24 @@ test('a live version that no longer starts gives way to the one before', async (
   await next.close()
 })
 
+test('a version that froze the page is not started again, but the first one always is', async () => {
+  const first = await app()
+  const original = await first.supervisor.boot()
+  await first.supervisor.write('main.js', `${GOOD}\nscreen.second = true`)
+  const second = await first.supervisor.apply('second')
+  await first.store.set('app:frozen', second)
+  await first.close()
+  const next = await app({ store: first.store })
+  equal(await next.supervisor.boot(), original)
+  equal(next.stage.frames.length, 1, 'it was started all the same')
+  ok(/froze/.test(next.supervisor.notice))
+  await next.store.set('app:frozen', original)
+  await next.close()
+  const last = await app({ store: first.store })
+  equal(await last.supervisor.boot(), original)
+  await last.close()
+})
+
 test('a test that never finished is told at the next start', async () => {
   const { store, supervisor, close } = await app()
   await store.set('app:trial', 'endless loop')
