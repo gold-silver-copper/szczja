@@ -10,6 +10,6 @@ article p { margin: 0 }
 .waiting { opacity: .5 }
 .call { font: .8rem ui-monospace, monospace; opacity: .7 }
 .error { color: light-dark(#b00020, #ff8a80) }
-img { display: block; image-rendering: pixelated; min-width: 96px; max-width: 100% }
+img { display: block; min-width: 96px; max-width: 100%; max-height: 20rem }
 form { display: flex; gap: .5rem; padding: .75rem 1rem; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent) }
 textarea { flex: 1; font: inherit; resize: none }

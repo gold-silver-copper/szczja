@@ -38,7 +38,11 @@ let hungup = () => {}
 const worker = new Worker(new URL('worker.js', import.meta.url), { type: 'module' })
 worker.onerror = event => say(`The agents stopped: ${event.message ?? 'their program could not be loaded'}`)
 const agents = connect(worker, {
-  allow: ({ agent, name, args }, { signal }) => ask(`${agent} wants to use ${name}: ${JSON.stringify(args).slice(0, 600)}`, 'Allow', 'Do not allow', signal),
+  // What changes is told by this page. The note is only what the agent says of it.
+  allow({ agent, args }, { signal }) {
+    const files = supervisor.changes().map(({ name, before, after }) => `${name} ${before === null ? 'is new' : `goes from ${before} to ${after} characters`}`)
+    return ask(`${agent} wants to change its interface. It says: "${String(args.note).slice(0, 200)}". ${files.join(', ') || 'No file changes'}.`, 'Allow', 'Do not allow', signal)
+  },
   draft: () => supervisor.draft(),
   write: ({ name, content }) => supervisor.write(name, content),
   apply: note => supervisor.apply(note),

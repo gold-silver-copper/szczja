@@ -55,7 +55,10 @@ export function realtime() {
         case 'input_audio_buffer.speech_stopped': return [{ type: 'person.stopped' }]
         case 'conversation.item.input_audio_transcription.delta': return [{ type: 'heard', item: item_id, text: event.delta ?? '', done: false }]
         case 'conversation.item.input_audio_transcription.completed': return [{ type: 'heard', item: item_id, text: event.transcript ?? '', done: true }]
-        case 'conversation.item.input_audio_transcription.failed': return [{ type: 'error', message: event.error?.message ?? 'The speech could not be transcribed', code: event.error?.code }]
+        case 'conversation.item.input_audio_transcription.failed': return [
+          { type: 'error', message: event.error?.message ?? 'The speech could not be transcribed', code: event.error?.code },
+          { type: 'heard', item: item_id, text: '', done: true }, // nothing more will come of it
+        ]
         case 'response.created': return [{ type: 'reply.started', key: event.response.id }]
         case 'response.output_audio.delta': return [{ type: 'audio', key, item: item_id, bytes: fromBase64(event.delta) }]
         case 'response.output_audio_transcript.delta':

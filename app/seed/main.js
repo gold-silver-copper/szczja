@@ -20,10 +20,20 @@ const picture = ref => {
 
 const main = () => view?.agents.find(({ parent }) => !parent)
 
+/** Whether the end is in view. It stays there, also when a picture arrives later and makes room for itself. */
+let atEnd = true
+let place = 0
+const stay = () => { if (atEnd) { page.scrollTop = page.scrollHeight; place = page.scrollTop } }
+page.addEventListener('scroll', () => { // it comes late, and a page that grew meanwhile was not scrolled
+  if (page.scrollHeight - page.scrollTop - page.clientHeight < 80) atEnd = true
+  else if (page.scrollTop < place) atEnd = false
+  place = page.scrollTop
+})
+page.addEventListener('load', stay, true)
+
 function show() {
-  const end = page.scrollHeight - page.scrollTop - page.clientHeight < 80
-  page.replaceChildren(...view.agents.map(agent => draw(agent, picture)))
-  if (end) page.scrollTop = page.scrollHeight
+  page.replaceChildren(...view.agents.toReversed().map(agent => draw(agent, picture))) // the one you talk to is next to the box
+  stay()
 }
 
 const agents = connect(host, {

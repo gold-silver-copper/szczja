@@ -152,6 +152,14 @@ export async function supervise({ store, stage, seed, serve, goBack, startMs = 8
       await save({ live: id })
     }),
 
+    /** What the draft changes, in characters: [{ name, before, after }], null where there is no file. */
+    changes() {
+      const [live, next] = [app.versions[app.live].files, draft()]
+      const size = (files, name) => files[name]?.length ?? null
+      return [...new Set([...Object.keys(live), ...Object.keys(next)])].filter(name => live[name] !== next[name])
+        .map(name => ({ name, before: size(live, name), after: size(next, name) }))
+    },
+
     versions: () => app.versions.map(({ note, time }, id) => ({ id, note, time, live: id === app.live })),
     close: () => alone(() => frame.close()),
   }
@@ -172,13 +180,15 @@ export const interfaceTools = [
   },
   {
     name: 'edit_interface', needs: ['interface'],
-    description: 'Changes one file of your draft. `old` must occur exactly once and becomes `new`. Without `old`, `new` is the whole file. Nothing runs until you apply it.',
-    parameters: { type: 'object', required: ['name', 'new'], properties: { name: { type: 'string' }, old: { type: 'string' }, new: { type: 'string' } } },
-    async run({ name, old, new: next }, { capability }) {
+    description: 'Changes one file of your draft. `old` is copied exactly from the file, occurs in it once, and becomes `new`: read the file first. To add to a file, repeat the end of `old` in `new`. Without `old` this makes a new file. Only `whole: true` throws an existing file away and puts `new` in its place. Nothing runs until you apply it.',
+    parameters: { type: 'object', required: ['name', 'new'], properties: { name: { type: 'string' }, old: { type: 'string' }, new: { type: 'string' }, whole: { type: 'boolean' } } },
+    async run({ name, old, new: next, whole }, { capability }) {
       const app = capability('interface')
-      if (old === undefined) return void await app.write(name, next)
       const file = (await app.draft())[name]
-      const times = old && file !== undefined ? file.split(old).length - 1 : 0
+      if (file === undefined || whole === true) return void await app.write(name, next)
+      // A model that did not find its text leaves it out next time, and would wipe the file.
+      if (old === undefined) throw new RigError('app', `${name} exists and has ${file.length} characters. Nothing was changed. Give the text to replace as \`old\`, or \`whole: true\` to replace all of it.`)
+      const times = old ? file.split(old).length - 1 : 0
       if (times !== 1) throw new RigError('app', `That text occurs ${times} times in ${name}, not once. Nothing was changed.`)
       await app.write(name, file.replace(old, () => next))
     },

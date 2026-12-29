@@ -65,7 +65,31 @@ try {
   await box.press('Enter')
   await live.locator('img').first().waitFor()
   must(await live.locator('img').first().evaluate(async image => { await image.decode(); return image.naturalWidth === 48 }), 'The picture is not shown')
+  await live.getByText('Here it is.').waitFor()
+  await wait(500)
+  must(await live.locator('main').evaluate(main => main.scrollHeight - main.scrollTop - main.clientHeight < 80), 'The answer is out of view')
   done('a picture is painted and shown')
+
+  const [follows, stays] = await live.locator('main').evaluate(async main => {
+    const gap = () => main.scrollHeight - main.scrollTop - main.clientHeight
+    const tall = main.appendChild(document.createElement('div'))
+    tall.style.height = '3000px'
+    main.dispatchEvent(new Event('scroll')) // one from before it grew
+    tall.dispatchEvent(new Event('load'))
+    const follows = gap() < 80
+    await new Promise(resolve => setTimeout(resolve, 100))
+    main.scrollTop = 100
+    await new Promise(resolve => setTimeout(resolve, 100))
+    tall.dispatchEvent(new Event('load'))
+    const stays = main.scrollTop === 100
+    main.scrollTop = main.scrollHeight
+    await new Promise(resolve => setTimeout(resolve, 100))
+    tall.remove()
+    return [follows, stays]
+  })
+  must(follows, 'It lost the end when the page grew')
+  must(stays, 'It took the reader away from where they had scrolled to')
+  done('the end stays in view until the reader scrolls up')
 
   const inside = page.frames().find(frame => frame.url().endsWith('/frame.html'))
   const reach = await inside.evaluate(async origin => {

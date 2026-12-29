@@ -1,5 +1,5 @@
 import { serveInterface } from '../src/app/port.js'
-import { supervise } from '../src/app/supervisor.js'
+import { interfaceTools, supervise } from '../src/app/supervisor.js'
 import { memoryStore, openRuntime, scripted, textOf } from '../src/index.js'
 import { fakeStage, GOOD } from './fake-stage.js'
 import { equal, eventually, fails, ok, test } from './harness.js'
@@ -65,6 +65,20 @@ test('a version one cannot talk through never goes live, and what runs is not to
   equal(supervisor.versions().length, 1)
   await supervisor.write('main.js', GOOD)
   ok((await fails(supervisor.apply('nothing'), 'app')).message.includes('Nothing has changed'))
+  await close()
+})
+
+test('an edit that forgets what it replaces wipes nothing, and the changes are told by their size', async () => {
+  const { supervisor, close } = await app()
+  const edit = args => interfaceTools.find(({ name }) => name === 'edit_interface').run(args, { capability: () => supervisor })
+  await fails(edit({ name: 'main.js', new: 'x' }), 'app')
+  await fails(edit({ name: 'main.js', old: 'not there', new: 'x' }), 'app')
+  equal(supervisor.changes(), [])
+  await edit({ name: 'style.css', new: 'a {}' })
+  await edit({ name: 'main.js', old: 'let agent', new: 'let agent = null' })
+  equal(supervisor.changes(), [{ name: 'main.js', before: GOOD.length, after: GOOD.length + 7 }, { name: 'style.css', before: null, after: 4 }])
+  await edit({ name: 'main.js', new: 'x', whole: true })
+  equal(supervisor.draft()['main.js'], 'x')
   await close()
 })
 

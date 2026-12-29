@@ -10,6 +10,7 @@ import { project, requestOf, resultParts } from './project.js'
 import { agentOf, answerTo, fold, isBelow, isGranted, judge, judgeOutcome, openOf, recall, recovery, starterOf, unseen, wakes } from './state.js'
 
 const REVIEW_MS = 5000
+const LATE = 8
 const plain = value => JSON.parse(JSON.stringify(value))
 const freeze = value => {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value) }
@@ -514,7 +515,8 @@ function sequence() {
 
 /**
  * Gives what was said in a call as facts, in the order in which it was begun. A transcript of the
- * person often comes after the answer to it, and one that never comes holds up two others at most.
+ * person often comes after the answer to it, that of a short word even after the next answer. One that
+ * never comes holds up others until there are LATE of them.
  */
 function transcript() {
   let slots = []
@@ -529,7 +531,7 @@ function transcript() {
     while (slots.length) {
       const [{ key, fact }] = slots
       const waits = fact === undefined && type !== 'ended'
-      if (waits && (typeof key === 'number' || slots.filter(({ fact }) => fact).length < 2)) break
+      if (waits && (typeof key === 'number' || slots.filter(({ fact }) => fact).length < LATE)) break
       slots = slots.slice(1)
       if (fact) facts.push(fact)
     }
