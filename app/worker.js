@@ -6,7 +6,7 @@ import { serveInterface } from '../src/app/port.js'
 import { PortPlayer } from '../src/host/browser-audio.js'
 import { browserStore } from '../src/host/browser-store.js'
 import { connect } from '../src/host/rpc.js'
-import { approval, authorized, openai, openRuntime, Player } from '../src/index.js'
+import { approval, authorized, memoryStore, openai, openRuntime, Player } from '../src/index.js'
 import { sound } from '../src/providers/scripted-call.js'
 import { crew, demo } from './crew.js'
 
@@ -28,7 +28,7 @@ const live = token => openai({
 // An interface has a port of its own and never this one, so it can neither answer a question here nor ask for a call.
 const page = connect(globalThis, {
   async start({ token, database }) {
-    const store = await browserStore(database)
+    const store = database ? await browserStore(database) : memoryStore()
     const { models, tools, plugins, setup } = crew(token ? live(token) : demo(), !token)
     const ask = (name, value, signal) => page.call(name, value, { signal })
     runtime = await openRuntime({
