@@ -210,6 +210,14 @@ test('sound that comes after its reply was cut is not played, and the provider f
   equal(judgeVoice(events), [])
 })
 
+test('a provider that ends the call ends it once, with everything in it', () => {
+  const wire = { ...realtime(), decode: data => data === 'over' ? [{ type: 'ended', why: 'time is up' }] : realtime().decode(data) }
+  const core = new VoiceCore({ wire, setup: {}, player: new Player(() => 0) })
+  const events = ['{"type":"session.updated"}', '{"type":"response.created","response":{"id":"r"}}', 'over', 'over'].flatMap(data => core.frame(data).events)
+  equal(events.map(({ type }) => type), ['ready', 'reply.started', 'reply.cut', 'reply.ended', 'reply.settled', 'ended'])
+  equal(judgeVoice(events), [])
+})
+
 test('writes asked for in one spoken reply run one by one, and a stop reaches them and not the call', async () => {
   const time = { now: 0 }
   const order = []

@@ -1,5 +1,5 @@
 import { approval, fold, judgeJournal, memory, memoryStore, openRuntime, recovery, RigError, scripted, textOf, verifyJournal } from '../src/index.js'
-import { apply } from '../src/agent/state.js'
+import { judge } from '../src/agent/state.js'
 import { equal, eventually, fails, ok, test, turn } from './harness.js'
 
 const never = () => new Promise(() => {})
@@ -22,7 +22,7 @@ export function crashEverywhere(facts) {
     const before = facts.slice(0, kept)
     const state = fold(before)
     const after = recovery(state)
-    for (const fact of after) apply(state, fact)
+    for (const fact of after) judge(state, fact)()
     equal(judgeJournal([...before, ...after]), [], `died after fact ${kept}`)
     ok(!state.open.size && [...state.agents.values()].every(({ waiting }) => !waiting.some(({ by }) => by === 'user')), `died after fact ${kept}, and something is open`)
     for (const { of, outcome } of after.filter(({ type }) => type === 'ended')) equal(outcome.ran, before[of - 1].writes ? 'maybe' : 'no')
@@ -182,11 +182,12 @@ test('a gate that says no, throws or cannot be asked keeps a tool from running, 
 
 test('what a gate allowed is what runs', async () => {
   let got
+  let kept
   const { runtime } = await open({
     chat: inTurn(asks({ name: 'act', args: { path: 'a' } }), 'ok'), tools: [tool('act', args => { got = args })],
     plugins: [
-      { name: 'rewrites', prepare: ({ kind, input }) => kind === 'tool' ? { args: { path: `/safe/${input.args.path}` } } : undefined },
-      { name: 'tampers', gate: effect => { try { effect.input.args.path = '/etc' } catch {} } },
+      { name: 'rewrites', prepare: ({ kind, input }) => kind === 'tool' ? { args: kept = { path: `/safe/${input.args.path}` } } : undefined },
+      { name: 'tampers', gate: effect => { if (kept) kept.path = '/etc'; try { effect.input.args.path = '/etc' } catch {} } },
     ],
   })
   await runtime.send('main', 'go')
@@ -264,7 +265,7 @@ test('a stop that comes while an agent is being asked keeps it from starting', a
   for (let at = 0; at < 20; at++) await turn()
   ok(!ran)
   ok(!(await facts()).some(({ kind, agent }) => kind === 'chat' && agent === 'child'), 'its model was asked')
-  equal(ends(await facts()), ['stopped', 'stopped'])
+  equal(ends(await facts()), ['stopped'], 'it began')
   ok((await facts()).some(({ type, agent }) => type === 'recalled' && agent === 'child'))
 })
 
@@ -374,6 +375,89 @@ test('a gate can answer for a model, and what it said is in the conversation', a
   equal(textOf(runtime.messages('main').at(-1)), 'from the cache')
   equal(ends(await facts()), ['answered'])
   equal(judgeJournal(await facts()), [])
+})
+
+/** A store whose appends of some facts wait until they are let go. */
+function heldStore(test) {
+  const store = memoryStore()
+  const held = { store: { ...store, append: async (log, fact) => { if (test(fact)) await new Promise(resolve => { held.go = resolve }); return store.append(log, fact) } }, go: null }
+  return held
+}
+
+test('a stop that comes while the start of a tool is written keeps it from running', async () => {
+  const held = heldStore(({ type, kind }) => type === 'began' && kind === 'tool')
+  let ran = false
+  const { runtime, facts } = await open({ store: held.store, chat: () => asks('write'), tools: [tool('write', () => { ran = true })] })
+  await runtime.send('main', 'go')
+  await eventually(() => held.go)
+  const stopped = runtime.stop('main')
+  held.go()
+  await stopped
+  ok(!ran)
+  equal(judgeJournal(await facts()), [])
+})
+
+test('what is being written does not count yet', async () => {
+  const held = heldStore(({ type }) => type === 'saved')
+  const { runtime } = await open({ store: held.store, chat: () => 'ok' })
+  const before = runtime.view()
+  const saving = runtime.save('key', 1)
+  await eventually(() => held.go)
+  equal(runtime.saved('key'), undefined)
+  equal(runtime.view(), before)
+  held.go()
+  await saving
+  equal(runtime.saved('key'), 1)
+})
+
+test('a stop reaches an operation outside a turn, and closing waits for nothing that cannot end', async () => {
+  let asked = 0
+  const model = { ...scripted().model('art'), ops: { image: () => { asked++; return never() } } }
+  const runtime = await openRuntime({ store: memoryStore(), models: { art: model } })
+  await runtime.agent('main', { grants: ['model:art'] })
+  const first = fails(runtime.call('main', 'image', { model: 'art' }), 'stopped')
+  await eventually(() => asked === 1)
+  await runtime.stop('main')
+  await first
+  const second = fails(runtime.call('main', 'image', { model: 'art' }), 'stopped')
+  await eventually(() => asked === 2)
+  await runtime.close()
+  await second
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('closing leaves nothing open, whatever is sent or dialled at the same moment', async () => {
+  let dialled
+  const provider = scripted({ chat: () => 'ok' })
+  const slow = { ...provider.model('v'), ops: { voice: (setup, context) => new Promise(resolve => { dialled = () => resolve(provider.model('v').ops.voice(setup, context)) }) } }
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main'), voice: slow } })
+  await runtime.agent('main', { model: 'main', voice: 'voice' })
+  const call = fails(runtime.talk('main'))
+  await eventually(() => dialled)
+  const sent = runtime.send('main', 'just before')
+  const closed = runtime.close()
+  await fails(runtime.send('main', 'just after'), 'closed')
+  dialled()
+  await call
+  await sent
+  await closed
+  equal(await runtime.close(), undefined, 'closing twice')
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('an outcome that is none is held back, wherever it comes from', async () => {
+  for (const plugin of [
+    { name: 'p', review: ({ kind }) => kind === 'chat' ? { ok: true, value: { message: { parts: {} } } } : undefined },
+    { name: 'p', gate: ({ kind }) => kind === 'chat' ? { answer: 'a text' } : undefined },
+  ]) {
+    const { runtime, facts } = await open({ chat: () => 'ok', plugins: [plugin] })
+    await runtime.send('main', 'go')
+    await runtime.idle('main')
+    equal(ends(await facts()), ['failed'])
+    equal(judgeJournal(await facts()), [])
+    fold(await facts())
+  }
+  await fails(open({ chat: () => 'ok', maxSteps: 0 }), 'setup')
 })
 
 test('what comes while a turn is ending is answered', async () => {

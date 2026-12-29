@@ -1,6 +1,6 @@
 import { digest } from '../bytes.js'
 import { callsOf, text, textOf } from '../content.js'
-import { apply, newState } from './state.js'
+import { judge, newState } from './state.js'
 
 const RAN = {
   no: '',
@@ -75,7 +75,7 @@ export async function verifyJournal(facts, tools = []) {
   const differ = []
   for (const fact of facts) {
     if (fact.request && await digest(requestOf(state.agents.get(fact.agent), fact.input, schemas)) !== fact.request) differ.push(state.n + 1)
-    apply(state, fact)
+    judge(state, fact)()
   }
   return differ
 }

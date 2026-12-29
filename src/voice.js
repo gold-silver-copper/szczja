@@ -136,7 +136,8 @@ export class VoiceCore {
         this.#ask()
         break
       }
-      case 'truncated': this.#tell('truncated', { item: fact.item, ms: fact.ms })
+      case 'truncated': this.#tell('truncated', { item: fact.item, ms: fact.ms }); break
+      case 'ended': this.#end(fact.why)
     }
   }
 
@@ -257,7 +258,7 @@ export function openVoice({ wire, link, setup, player, clock = systemClock, sign
 
   const step = name => (...args) => {
     const { frames, events } = core[name](...args)
-    frames.forEach(link.send)
+    for (const frame of frames) link.send(frame)
     for (const { type, why } of events) {
       if (type === 'ready') ready.resolve()
       if (type !== 'ended') continue

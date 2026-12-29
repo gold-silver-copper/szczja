@@ -40,6 +40,9 @@ with an outcome. Three rules replace what each of them used to track for itself.
 - **A turn begins in the step that gave it something to do.** Nothing else starts one, so two cannot
   start and a stop cannot fall between.
 
+A rule is a generator: up to its `yield` it judges a fact, after it the fact counts, and between them the fact
+is written down. So nothing counts that is not on disk, and no rule can fail half way.
+
 Whether an agent is busy or on a call is read from the open spans and kept nowhere. Plugins still have
 three hooks. One that wraps a span would be shorter, but a plugin listed after the approval could then
 change what had been allowed.

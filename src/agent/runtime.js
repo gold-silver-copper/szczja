@@ -7,7 +7,7 @@ import { worthRetrying } from '../http.js'
 import { call, stream } from '../model.js'
 import { outlet } from '../outlet.js'
 import { project, requestOf, resultParts } from './project.js'
-import { agentOf, answerTo, apply, fold, isBelow, isGranted, openOf, recovery, unseen, wakes } from './state.js'
+import { agentOf, answerTo, fold, isBelow, isGranted, judge, judgeOutcome, openOf, recall, recovery, unseen, wakes } from './state.js'
 
 const REVIEW_MS = 5000
 const plain = value => JSON.parse(JSON.stringify(value))
@@ -26,7 +26,8 @@ const schemas = tools => tools.map(({ name, description, parameters }) => ({ nam
  *   tool     { name, description, parameters, writes = true, needs = [], run(args, ctx) }
  *   plugin   { name, prepare?(span, ctx), gate?(span, ctx), review?(span, outcome, ctx) }
  *
- * A plugin that throws closes the way: nothing it could not judge starts or is believed.
+ * A plugin that throws closes the way: nothing it could not judge starts or is believed. A hook waits for
+ * what it calls: the span it was asked about cannot begin beside it.
  */
 export async function openRuntime({
   store, session = 'main', models, tools = [], plugins = [], capabilities = {},
@@ -34,16 +35,20 @@ export async function openRuntime({
 }) {
   const named = new Map(tools.map(tool => [tool.name, tool]))
   if (named.size < tools.length) throw new RigError('setup', 'Two tools have the same name')
+  if (!(maxSteps >= 1)) throw new RigError('setup', 'A turn needs a step')
   const journal = `journal:${session}`
   const release = await store.lock(`session:${session}`)
   let state
   /** Why nothing can be written any more, or null. */
   let broken = null
   let changed = Promise.withResolvers()
-  /** What stops each open turn, by its number. */
-  const turns = new Map()
-  /** The voice calls, by agent: { session, tools }, `tools` being what stops the tools of the call. */
+  /** What a stop reaches: { agent, stop(why) } for each turn, for the tools of a call and for each operation outside both. */
+  const roots = new Set()
+  /** What ends each voice call, by agent. */
   const calls = new Map()
+  /** Resolves once the session is closed, or null while it is not closing. */
+  let closing = null
+  const enter = () => { if (closing) throw new RigError('closed', 'The session is closed') }
   /** Replies that stream now, by the number of their request. They are not facts until they end. */
   const partials = new Map()
   const { tell, listen } = outlet()
@@ -54,30 +59,32 @@ export async function openRuntime({
 
   async function write(made) {
     const fact = freeze(plain({ ...made, time: clock.now() }))
-    apply(state, fact)
+    const count = judge(state, fact)
     try { await store.append(journal, fact) } catch (error) {
       // Nobody knows whether it was written, so nothing may follow it. A restart reads the truth.
       broken = new RigError('journal', `The journal cannot be written: ${error.message}`, { cause: error })
-      for (const turn of turns.values()) turn.abort(broken)
-      for (const { session } of calls.values()) session?.close(broken.message)
+      for (const { stop } of [...roots]) stop(broken)
+      for (const call of calls.values()) call.abort(broken)
       changed.resolve()
       tell({ type: 'broken', message: broken.message })
       throw broken
     }
+    count()
     tell({ type: 'fact', n: state.n, fact })
     return { ...fact, n: state.n }
   }
 
   /**
    * Writes facts, one, several or none, and resolves with them. A function is given the state in which
-   * its facts will be judged, and nothing comes between. If that leaves the agent `waker` with
-   * something to do, its turn begins in the same step.
+   * its facts will be judged, and nothing comes between. If that leaves the agent that `waker()` names
+   * with something to do, its turn begins in the same step.
    */
   const emit = (make, waker) => queue(async () => {
     if (broken) throw broken
     const facts = []
     for (const fact of [await (typeof make === 'function' ? make(state) : make) ?? []].flat()) facts.push(await write(fact))
-    if (waker && wakes(state, waker)) turn(await write({ type: 'began', kind: 'turn', agent: waker })).catch(complain)
+    const agent = !closing && waker?.()
+    if (agent && wakes(state, agent)) turn(await write({ type: 'began', kind: 'turn', agent })).catch(complain)
     if (facts.length) { changed.resolve(); changed = Promise.withResolvers() }
     return facts
   })
@@ -100,6 +107,14 @@ export async function openRuntime({
     const over = () => { begun.delete(work) }
     work.then(over, over)
     return work
+  }
+
+  /** Does `work(signal)` where a stop of `agent` reaches it. */
+  async function rooted(agent, work) {
+    const own = new AbortController()
+    const root = { agent, stop: why => own.abort(why) }
+    roots.add(root)
+    try { return await work(own.signal) } finally { roots.delete(root) }
   }
 
   /** Does `work` for a span that began and gives its outcome, once all that it began is over. */
@@ -144,15 +159,20 @@ export async function openRuntime({
     const no = refuse ?? lack(state)
     let decided = no && refused(no)
     let by = 'kernel'
-    // All prepare before any decides, so what a gate allowed is what runs.
+    input = freeze(plain(input))
+    // All prepare before any decides, and nobody else holds what they made, so what a gate allowed is what runs.
     for (const hook of ['prepare', 'gate']) for (const plugin of plugins) {
       if (decided || !plugin[hook]) continue
       by = plugin.name
       try {
-        const said = await until(signal, plugin[hook](freeze(plain({ ...about, input })), context))
-        if (hook === 'prepare') input = { ...input, ...said, ...said?.context && { context: [...input.context ?? [], ...said.context.map(part)] } }
+        const said = await until(signal, plugin[hook](freeze({ ...about, input }), context))
+        if (hook === 'prepare') input = freeze(plain({ ...input, ...said, ...said?.context && { context: [...input.context ?? [], ...said.context.map(part)] } }))
         else if (said?.refuse !== undefined) decided = refused(String(said.refuse))
-        else if (said?.answer !== undefined) decided = { ok: true, value: about.kind === 'tool' ? parts(said.answer) : said.answer }
+        else if (said?.answer !== undefined) {
+          const outcome = { ok: true, value: about.kind === 'tool' ? parts(said.answer) : said.answer }
+          judgeOutcome(about.kind, outcome)
+          decided = outcome
+        }
       } catch (error) {
         signal.throwIfAborted()
         decided = refused(`${by} could not ${hook === 'gate' ? 'judge' : hook} it: ${error.message}`)
@@ -177,7 +197,10 @@ export async function openRuntime({
           plugin.review(freeze(plain({ ...began, type: undefined })), freeze(plain(outcome)), context),
           clock.sleep(REVIEW_MS, late.signal).then(() => { throw new Error('it took too long') }),
         ])
-        if (next) outcome = plain(next)
+        if (next) {
+          judgeOutcome(about.kind, next)
+          outcome = plain(next)
+        }
       } catch (error) {
         // What could not be reviewed is not shown to anyone, not even what it was.
         outcome = { ok: false, ran: outcome.ok ? 'yes' : outcome.ran, error: { code: 'review', message: `The result was held back: ${plugin.name} could not review it.` } }
@@ -204,9 +227,7 @@ export async function openRuntime({
   // --- a turn
 
   async function turn({ n, agent }) {
-    const stop = new AbortController()
-    turns.set(n, stop)
-    const outcome = await run({ n, agent }, stop.signal, async scope => {
+    const outcome = await rooted(agent, signal => run({ n, agent }, signal, async scope => {
       let all = true
       for (let step = 0; step < maxSteps; step++) {
         await emit(state => {
@@ -227,9 +248,8 @@ export async function openRuntime({
         }
       }
       throw new RigError('steps', `It took more than ${maxSteps} steps.`)
-    })
-    turns.delete(n)
-    await emit({ type: 'ended', of: n, outcome }, agent)
+    }))
+    await emit({ type: 'ended', of: n, outcome }, () => agent)
   }
 
   async function chat(scope) {
@@ -289,16 +309,16 @@ export async function openRuntime({
       /** Asks an agent below this one and waits for its answer: `{ text, artifacts }`. */
       ask(child, message) {
         if (child === scope.agent || !isBelow(state, child, scope.agent)) throw new RigError('grant', `${child} is not below ${scope.agent}`)
-        return hold(scope, ask(scope, child, message))
+        return hold(scope, question(scope, child, message))
       },
     }
   }
 
-  async function ask({ agent, signal }, child, message) {
+  async function question({ n: asker, agent, signal }, child, message) {
     const [{ n }] = await emit(() => {
       signal.throwIfAborted()
-      return { type: 'message', agent: child, mode: 'join', by: agent, parts: parts(message) }
-    }, child)
+      return { type: 'message', agent: child, mode: 'join', by: agent, asker, parts: parts(message) }
+    }, () => signal.aborted ? null : child)
     try {
       const { error, ...answer } = await when(state => answerTo(agentOf(state, child), n), signal)
       if (error) throw new RigError('agent', `${child} gave no answer. ${error}`)
@@ -319,21 +339,20 @@ export async function openRuntime({
    * Resolves with what the user had sent and no model saw.
    */
   async function halt(names, why) {
+    const reached = name => names.some(top => isBelow(state, name, top))
+    const cut = () => { for (const { agent, stop } of [...roots]) if (reached(agent)) stop(stopped(why)) }
+    cut() // at once, and again for what is just being written down
     let back
     let going
     await emit(state => {
-      const below = [...state.agents.values()].filter(({ name }) => names.some(top => isBelow(state, name, top)))
-      going = [...state.open.values()].filter(({ kind, agent }) => kind !== 'voice' && below.some(({ name }) => name === agent)).map(({ n }) => n)
-      for (const n of going) turns.get(n)?.abort(stopped(why))
-      for (const { name } of below) if (calls.has(name)) {
-        calls.get(name).tools.abort(stopped(why))
-        calls.get(name).tools = new AbortController()
-      }
-      back = unseen(below)
-      return back.map(({ agent, n }) => ({ type: 'recalled', agent, message: n }))
+      cut()
+      const agents = [...state.agents.values()].filter(({ name }) => reached(name))
+      going = [...state.open.values()].filter(({ kind, agent }) => kind !== 'voice' && reached(agent)).map(({ n }) => n)
+      back = unseen(agents).map(textOf)
+      return recall(agents)
     })
     await when(state => !going.some(n => state.open.has(n)))
-    return back.map(textOf)
+    return back
   }
 
   /**
@@ -341,16 +360,25 @@ export async function openRuntime({
    * not to whoever shows it, so it goes on while an interface is replaced. Give `player` to hear it.
    */
   async function talk(agent, { player, setup = {}, signal } = {}) {
+    enter()
     const { spec, log } = agentOf(state, agent)
     if (!spec.voice) throw new RigError('unsupported', `${agent} has no voice model`)
     if (calls.has(agent)) throw new RigError('busy', `${agent} is on a call`)
-    const held = { session: null, tools: new AbortController() }
-    calls.set(agent, held)
+    const end = new AbortController()
+    let tools = new AbortController()
+    const root = { agent, stop(why) { tools.abort(why); tools = new AbortController() } } // the call itself goes on
+    const over = () => { calls.delete(agent); roots.delete(root) }
+    calls.set(agent, end)
+    roots.add(root)
     try {
-      const session = held.session = await call(modelOf(spec.voice), 'voice', {
+      const session = await call(modelOf(spec.voice), 'voice', {
         ...setup, instructions: spec.system, history: project({ log }), tools: schemas(spec.tools.map(name => named.get(name))),
-      }, { player, clock, artifacts, signal })
-      const [{ n }] = await emit({ type: 'began', kind: 'voice', agent, name: spec.voice })
+      }, { player, clock, artifacts, signal: AbortSignal.any([end.signal, ...signal ? [signal] : []]) })
+      const [{ n }] = await emit(() => {
+        enter()
+        end.signal.throwIfAborted()
+        return { type: 'began', kind: 'voice', agent, name: spec.voice }
+      }).catch(error => { session.close(error.message); throw error })
       const begun = new Set()
       const inOrder = sequence()
       const spoken = transcript()
@@ -359,7 +387,7 @@ export async function openRuntime({
         tell({ type: 'voice', agent, event: type === 'call' ? { type, reply, call, name } : event })
         for (const fact of spoken(event)) emit({ ...fact, agent }).catch(complain)
         if (type !== 'call') return
-        const scope = { n, agent, begun, signal: held.tools.signal }
+        const scope = { n, agent, begun, signal: AbortSignal.any([end.signal, tools.signal]) }
         const asked = { parts: [{ type: 'call', args: args ?? '' }] }
         hold(scope, inOrder(named.get(name)?.writes, () => tool(scope, { name, ...readArgs(asked, 0) })
           .then(({ outcome }) => aloud(outcome), error => `It did not run: ${error.message}`)
@@ -367,12 +395,22 @@ export async function openRuntime({
           .catch(() => {}))) // the call is over, and the journal has the outcome
       })
       session.closed.then(async why => {
-        held.tools.abort(stopped('the call ended'))
+        end.abort(stopped('the call ended'))
         await Promise.allSettled(begun)
         await emit({ type: 'ended', of: n, outcome: { ok: true, value: { why } } })
-      }).catch(complain).finally(() => calls.delete(agent))
+      }).catch(complain).finally(over)
       return session
-    } catch (error) { held.session?.close(); calls.delete(agent); throw error }
+    } catch (error) { over(); throw error }
+  }
+
+  async function finish() {
+    for (const call of calls.values()) call.abort(stopped('the program ended'))
+    try {
+      await halt([...state.agents.keys()], 'the program ended')
+      await when(state => !state.open.size)
+    } catch (error) { complain(error) }
+    broken ??= new RigError('closed', 'The session is closed')
+    await release()
   }
 
   try { state = fold(await store.read(journal)) } catch (error) { await release(); throw error }
@@ -385,6 +423,7 @@ export async function openRuntime({
 
     /** Creates an agent, or changes one. A child can never be granted more than its parent has. */
     async agent(name, { model, voice, system, tools = [], grants = [], options, parent }) {
+      enter()
       for (const one of [model, voice]) if (one !== undefined) modelOf(one)
       for (const tool of tools) if (!named.has(tool)) throw new RigError('tool', `There is no tool ${tool}`)
       await emit({ type: 'agent', agent: name, spec: { model, voice, system, tools, grants, options, parent } })
@@ -395,7 +434,8 @@ export async function openRuntime({
      * once that turn would end, `inform` with whatever request comes next, asking for none itself.
      */
     async send(agent, message, { mode = 'join', by = 'user' } = {}) {
-      const [{ n }] = await emit({ type: 'message', agent, mode, by, parts: parts(message) }, agent)
+      enter()
+      const [{ n }] = await emit({ type: 'message', agent, mode, by, parts: parts(message) }, () => agent)
       return n
     },
     async stop(agent, why = 'the user stopped it') {
@@ -406,7 +446,10 @@ export async function openRuntime({
     idle: async agent => { await when(state => !openOf(state, agent, 'turn')) },
 
     /** Runs one operation for `agent` outside any turn, such as to fill its memory. */
-    call: (agent, kind, request, { signal = new AbortController().signal } = {}) => operation({ agent, signal, begun: new Set() }, kind, request),
+    async call(agent, kind, request, { signal } = {}) {
+      enter()
+      return rooted(agent, own => operation({ agent, begun: new Set(), signal: signal ? AbortSignal.any([own, signal]) : own }, kind, request))
+    },
 
     /** Calls `listener` with each fact (`fact`) and each piece of a reply (`delta`) from now on. */
     watch: listen,
@@ -426,15 +469,7 @@ export async function openRuntime({
     }),
 
     /** Stops everything, writes the last facts and lets go of the session. */
-    async close() {
-      for (const { session } of calls.values()) session?.close('the program ended')
-      try {
-        await halt([...state.agents.keys()], 'the program ended')
-        await when(state => ![...state.open.values()].some(({ kind }) => kind === 'voice'))
-      } catch (error) { complain(error) }
-      broken ??= new RigError('closed', 'The session is closed')
-      await release()
-    },
+    close: () => closing ??= finish(),
   }
 }
 

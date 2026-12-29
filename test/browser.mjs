@@ -152,6 +152,7 @@ try {
       values.transaction.onerror = reject
     }
   }))
+  await page.reload() // the host reads its versions once, at the start
   await violet('Make it violet again', 2)
   await box.fill('FREEZE')
   await Promise.race([box.press('Enter').catch(() => {}), wait(5000)])
