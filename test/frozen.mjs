@@ -52,6 +52,8 @@ try {
     console.table({ 'interface frozen': result.interface, 'page frozen': result.page })
     console.log(JSON.stringify({ call: result.call, why: result.why }))
     must(result.page.page > FREEZE_MS * 0.9, 'The page was not frozen, so nothing was shown')
+    // As the application is served, a frozen interface costs nothing at all in Firefox.
+    if (name === 'firefox' && at === stage) for (const [probe, waited] of Object.entries(result.interface)) if (waited >= 1000) wrong.push(`${probe} waited ${waited} ms for an interface in a process of its own`)
     for (const frozen of ['interface', 'page']) for (const [probe, waited] of Object.entries(result[frozen])) {
       if (probe !== 'page' && !LIMITS.includes(probe) && waited >= 1000) wrong.push(`${probe} waited ${waited} ms while the ${frozen} was frozen, interface from ${where}`)
     }

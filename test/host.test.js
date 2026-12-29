@@ -92,7 +92,7 @@ test('the server gives the application and nothing else of the folder', async ()
     const at = (host, path) => new Promise((resolve, reject) => { get({ host: '127.0.0.1', port, path, headers: { host } }, answer => { answer.resume(); resolve(answer.statusCode) }).on('error', reject) })
     equal([await at(new URL(stage).host, '/app/frame.html'), await at(new URL(stage).host, '/app/index.html'), await at(new URL(stage).host, '/src/index.js'), await at('evil.example', '/app/frame.html')], [200, 421, 421, 421], 'the second address gives more than the frame')
     ok((await policy('/app/worker.js')).includes("connect-src 'self' wss://api.openai.com"), 'the worker, which has the token, may talk to anyone')
-    equal(await policy('/app/index.html'), "frame-ancestors 'none'")
+    equal(await policy('/app/index.html'), `frame-ancestors 'none'; frame-src ${stage}`)
     equal((await fetch(`${origin}/src/index.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8')
     for (const path of ['/package.json', '/.git/config', '/app/%2e%2e/package.json', '/companion/serve.js', '/app/nothing.js']) equal((await fetch(origin + path)).status, 404, path)
   } finally { await close() }

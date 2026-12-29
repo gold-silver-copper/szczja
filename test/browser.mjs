@@ -17,6 +17,9 @@ const browser = await playwright[name].launch(options)
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const must = (holds, why) => { if (!holds) throw new Error(why) }
 let page
+/** The interface that is shown and its text box, on whatever page is open now. */
+const live = { locator: what => page.frameLocator('#stage iframe:not(.waiting)').locator(what), getByText: what => page.frameLocator('#stage iframe:not(.waiting)').getByText(what) }
+const box = { fill: text => live.locator('textarea').fill(text), press: key => live.locator('textarea').press(key) }
 // Some waits of a browser have no limit of their own. This one says after what it stopped.
 let last = 'the start'
 const done = what => { last = what; console.log(`ok   ${what}`) }
@@ -58,8 +61,6 @@ try {
   }
 
   await page.goto(`${origin}/app/index.html`)
-  const live = page.frameLocator('#stage iframe:not(.waiting)')
-  const box = live.locator('textarea')
   await box.fill('Paint the fox')
   await box.press('Enter')
   await live.locator('img').first().waitFor()
@@ -180,4 +181,4 @@ try {
   await mkdir('shots', { recursive: true })
   await page?.screenshot({ path: `shots/${name}-failed.png`, timeout: 10000 }).catch(() => {})
   process.exitCode = 1
-} finally { clearTimeout(watchdog); await browser.close(); await close() }
+} finally { clearTimeout(watchdog); await browser.close(); await close(); process.exit() } // a browser that is left would keep this alive

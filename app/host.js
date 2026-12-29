@@ -7,6 +7,11 @@ import { browserStore } from '../src/host/browser-store.js'
 import { connect } from '../src/host/rpc.js'
 
 const $ = id => document.getElementById(id)
+/**
+ * Where frames come from. The companion answers to a second name, which is another site to a browser: Firefox
+ * then runs the interface in a process of its own, and one that freezes freezes nothing else.
+ */
+const frames = location.hostname === '127.0.0.1' ? `http://localhost:${location.port}` : location.origin
 const say = text => { $('said').textContent = text }
 
 // Kept for a reload of this tab. The interface has another origin and cannot read it.
@@ -51,7 +56,7 @@ async function start() {
   let ports = 0
   supervisor = new Supervisor({
     store: await browserStore(database), seed,
-    stage: frameStage({ parent: $('stage'), page: new URL('frame.html', location.href).href }),
+    stage: frameStage({ parent: $('stage'), page: `${frames}/app/frame.html` }),
     serve(port) {
       const id = ++ports
       agents.tell('interface', { id, port }, [port])
