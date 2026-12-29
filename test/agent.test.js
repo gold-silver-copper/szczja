@@ -551,7 +551,7 @@ test('a question that comes while an agent is being stopped is answered after it
  * P is over C and C over G. P and C ask G, which answers with every marker it was told since it last
  * answered or failed. `asked` is what it was told for each request, and no request ends before `flow()`.
  */
-async function sharing({ works = false, breaks, markers = { P: ['MARK-P'], C: ['MARK-C'] } } = {}) {
+async function sharing({ store = memoryStore(), works = false, breaks, markers = { P: ['MARK-P'], C: ['MARK-C'] } } = {}) {
   const asked = []
   const cancel = {}
   let flow
@@ -567,7 +567,7 @@ async function sharing({ works = false, breaks, markers = { P: ['MARK-P'], C: ['
     if (works && last.role === 'user') return asks({ name: 'work', args: { name: told.join(' ') } })
     return told.includes(breaks) ? { error: { code: 'provider', message: 'It broke' } } : told.join(' ')
   } })
-  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main') }, tools: [
+  const runtime = await openRuntime({ store, models: { main: provider.model('main') }, tools: [
     tool('ask', ({ marker }, { ask, agent }) => Promise.race([
       ask('G', marker).then(({ text, artifacts }) => [text, ...artifacts.map(({ name }) => `with ${name}`)].join(' ')),
       new Promise(resolve => { cancel[agent] = () => resolve('cancelled') }),
@@ -662,6 +662,28 @@ test('one who asked and gave up takes nothing from the other', async () => {
     await runtime.idle('P')
     equal(await over(), ['cancelled', 'MARK-C'])
   }
+})
+
+test('a question taken back while its turn is being written down is not put to the model', async () => {
+  let holds = false
+  const held = heldStore(({ type, kind, agent }) => holds && type === 'began' && kind === 'turn' && agent === 'G')
+  const { runtime, asked, cancel, flow, waiting, over } = await sharing({ store: held.store })
+  await runtime.send('G', 'MARK-user')
+  await eventually(() => asked.length === 1)
+  await runtime.send('P', 'go')
+  await waiting(1)
+  holds = true
+  flow()
+  await eventually(() => held.go)
+  holds = false
+  cancel.P()
+  for (let at = 0; at < 5; at++) await turn() // the question is taken back behind what is being written
+  held.go()
+  await runtime.idle('P')
+  await runtime.idle('G')
+  equal(asked, [['MARK-user']])
+  await runtime.send('C', 'go')
+  equal(await over(), ['cancelled', 'MARK-C'])
 })
 
 test('a question that fails takes nothing from the other', async () => {

@@ -241,7 +241,8 @@ export async function openRuntime({
           scope.signal.throwIfAborted()
           const { waiting } = agentOf(state, agent)
           const first = waiting.find(({ mode }) => mode !== 'inform')
-          if (!step && first?.asker !== undefined) question = first.n
+          if (!step && !first) throw new RigError('recalled', 'Nobody waits for the answer any more.')
+          if (!step && first.asker !== undefined) question = first.n
           return waiting.filter(({ n, mode, asker }) => asker === undefined ? mode !== 'queue' || (all && !question) : n === question).map(message => ({ type: 'taken', turn: n, message: message.n }))
         })
         const { n: reply, outcome: { value: { message } } } = await chat(scope)
