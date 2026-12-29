@@ -1,8 +1,8 @@
 import { toBase64 } from '../src/bytes.js'
 import { realtime } from '../src/providers/openai-realtime.js'
 import { sound } from '../src/providers/scripted-call.js'
-import { call as operate, judgeJournal, judgeVoice, memoryStore, openai, openRuntime, Player, scripted, VoiceCore } from '../src/index.js'
-import { equal, fails, fixture, ok, test, turn } from './harness.js'
+import { call as operate, judgeJournal, judgeVoice, memoryLink, memoryStore, openai, openRuntime, openVoice, Player, scripted, VoiceCore } from '../src/index.js'
+import { equal, eventually, fails, fixture, ok, test, turn } from './harness.js'
 
 /** Speaks and listens to a call in steps of 100 ms of its own time. */
 export async function pump(session, time, ms, loud = false) {
@@ -216,6 +216,30 @@ test('a provider that ends the call ends it once, with everything in it', () => 
   const events = ['{"type":"session.updated"}', '{"type":"response.created","response":{"id":"r"}}', 'over', 'over'].flatMap(data => core.frame(data).events)
   equal(events.map(({ type }) => type), ['ready', 'reply.started', 'reply.cut', 'reply.ended', 'reply.settled', 'ended'])
   equal(judgeVoice(events), [])
+})
+
+test('a transcript that comes after the next answers keeps its place, and one that fails holds up nothing', async () => {
+  const [mine, theirs] = memoryLink()
+  const model = { ...scripted().model('v'), ops: { voice: (setup, context) => openVoice({ ...context, setup, wire: realtime(), link: mine }) } }
+  const runtime = await openRuntime({ store: memoryStore(), models: { voice: model } })
+  await runtime.agent('main', { voice: 'voice' })
+  const session = await runtime.talk('main', { player: new Player(() => 0) })
+  const tell = (type, fields) => theirs.send(JSON.stringify({ type, ...fields }))
+  const speaks = item_id => { tell('input_audio_buffer.speech_started', { item_id }); tell('input_audio_buffer.speech_stopped', { item_id }) }
+  const heard = (item_id, transcript) => tell('conversation.item.input_audio_transcription.completed', { item_id, transcript })
+  const answers = (id, delta) => { tell('response.created', { response: { id } }); tell('response.output_audio_transcript.delta', { response_id: id, delta }); tell('response.done', { response: { id, status: 'completed' } }) }
+  tell('session.created')
+  tell('session.updated')
+  await session.ready
+  speaks('a'); answers('1', 'Stopping.')
+  speaks('b'); answers('2', 'It is russet.'); heard('b', 'What colour?')
+  speaks('c'); tell('conversation.item.input_audio_transcription.failed', { item_id: 'c', error: { message: 'no' } }); answers('3', 'Pardon?')
+  await turn()
+  equal((await runtime.facts()).filter(({ type }) => type === 'said'), [], 'it did not wait')
+  heard('a', 'Stop.')
+  await eventually(async () => (await runtime.facts()).filter(({ type }) => type === 'said').length === 3)
+  equal((await runtime.facts()).filter(({ text }) => text).map(({ text }) => text), ['Stop.', 'Stopping.', 'What colour?', 'It is russet.', 'Pardon?'])
+  await runtime.close()
 })
 
 test('writes asked for in one spoken reply run one by one, and a stop reaches them and not the call', async () => {

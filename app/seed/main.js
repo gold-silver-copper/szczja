@@ -22,7 +22,7 @@ const main = () => view?.agents.find(({ parent }) => !parent)
 
 function show() {
   const end = page.scrollHeight - page.scrollTop - page.clientHeight < 80
-  page.replaceChildren(...view.agents.map(agent => draw(agent, picture)))
+  page.replaceChildren(...view.agents.toReversed().map(agent => draw(agent, picture))) // the one you talk to is next to the box
   if (end) page.scrollTop = page.scrollHeight
 }
 

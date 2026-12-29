@@ -68,7 +68,7 @@ export function demo(options = {}) {
       if (answers.at(-1)?.error) return `That did not work: ${textOf(answers.at(-1))}`
       if (/paint/i.test(asked)) return answers.length ? `Here it is. ${memory}` : { text: 'I will ask the painter. ', calls: [{ name: 'ask_painter', args: { request: `${asked} ${memory}`.trim() } }] }
       if (/violet/i.test(asked)) return [
-        { calls: [{ name: 'edit_interface', args: { name: 'theme.css', new: 'body { background: rebeccapurple; color: white }' } }] },
+        { calls: [{ name: 'edit_interface', args: { name: 'theme.css', whole: true, new: 'body { background: rebeccapurple; color: white }' } }] },
         { calls: [{ name: 'apply_interface', args: { note: 'A violet page' } }] },
         'The page is violet now.',
       ][Math.min(answers.length, 2)]
