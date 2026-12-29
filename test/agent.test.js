@@ -132,7 +132,7 @@ test('what a stopped reply had said is kept, and what it asked for is not', asyn
   const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main') }, tools: [tool('wipe', () => { wiped = true })] })
   await runtime.agent('main', { model: 'main', tools: ['wipe'] })
   await runtime.send('main', 'go')
-  for (let word = 0; word < 5; word++) { await eventually(() => go); const next = go; go = null; next() }
+  for (let word = 0; word < 4; word++) { await eventually(() => go); const next = go; go = null; next() }
   await eventually(() => go)
   await runtime.stop('main')
   const messages = runtime.messages('main')

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, truncate } from 'node:fs/promises'
 import { join } from 'node:path'
 import { RigError } from '../errors.js'
 
@@ -53,9 +53,9 @@ export async function directoryStore(folder) {
       const known = logs.get(log)
       const line = Buffer.from(`${JSON.stringify(record)}\n`)
       const fresh = known.size === 0
+      if (known.torn) { await truncate(known.file, known.size); known.torn = false }
       const handle = await open(known.file, 'a', 0o600)
       try {
-        if (known.torn) { await handle.truncate(known.size); known.torn = false }
         if ((await handle.stat()).size !== known.size) throw new RigError('busy', 'Someone else wrote to this journal')
         await handle.writeFile(line)
         await handle.sync()

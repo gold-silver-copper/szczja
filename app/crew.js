@@ -56,7 +56,7 @@ export function demo(options = {}) {
     chat(request) {
       const { system = '', messages } = request
       const results = messages.at(-1).role === 'tool' ? messages.at(-1).results : null
-      if (system.includes('the painter')) {
+      if (system.startsWith('You are the painter')) {
         if (!results) return { calls: [{ name: 'paint', args: { prompt: textOf(last(request, 'user')) } }] }
         const [picture] = artifactsOf(results[0].parts)
         return results[0].name === 'paint' ? { text: 'A first version. ', calls: [{ name: 'repaint', args: { picture: picture.id, change: 'warmer light' } }] } : 'It is painted, in warmer light.'

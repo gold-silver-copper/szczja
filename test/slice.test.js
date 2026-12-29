@@ -41,7 +41,7 @@ test('two agents, pictures, memory, an interrupted call and a new interface in t
 
   // A call in which the person interrupts.
   const time = { now: 0 }
-  const events = [{ type: 'ready' }]
+  const events = [{ type: 'ready' }] // the runtime heard it first
   const session = await runtime.talk('lead', { player: new Player(() => time.now) })
   session.listen(event => { if (event.type !== 'ready') events.push(event) })
   await session.ready

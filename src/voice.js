@@ -255,6 +255,7 @@ export class VoiceSession {
   #core; #link; #listeners = new Set()
   #telling = []
   #busy = false
+  #note
   dropped = 0
   /** Resolves when the call can be spoken to, rejects if it ends before. */
   ready
@@ -268,13 +269,13 @@ export class VoiceSession {
     this.ready = new Promise((resolve, reject) => { ready = resolve; refuse = reject })
     this.ready.catch(() => {})
     this.closed = new Promise(resolve => { over = resolve })
-    this.listen(event => {
+    this.#note = event => {
       if (event.type === 'ready') ready()
       if (event.type !== 'ended') return
       refuse(new RigError('link', event.why))
       link.close()
       over(event.why)
-    })
+    }
     signal?.addEventListener('abort', () => this.close(signal.reason?.message), { once: true })
     this.#do(() => core.opened())
     link.listen({
@@ -283,9 +284,10 @@ export class VoiceSession {
     })
   }
 
-  /** Calls `listener(event)` for each event from now on. Returns a function that stops it. */
+  /** Calls `listener(event)` for each event from now on, the first one also for what came before. Returns a function that stops it. */
   listen(listener) {
     this.#listeners.add(listener)
+    this.#hand()
     return () => { this.#listeners.delete(listener) }
   }
 
@@ -294,7 +296,12 @@ export class VoiceSession {
     const { frames, events } = step()
     for (const frame of frames) this.#link.send(frame)
     this.#telling.push(...events)
-    if (this.#busy) return
+    events.forEach(this.#note)
+    this.#hand()
+  }
+
+  #hand() {
+    if (this.#busy || !this.#listeners.size) return
     this.#busy = true
     try {
       while (this.#telling.length) {
