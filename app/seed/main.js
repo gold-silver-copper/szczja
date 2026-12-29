@@ -22,8 +22,13 @@ const main = () => view?.agents.find(({ parent }) => !parent)
 
 /** Whether the end is in view. It stays there, also when a picture arrives later and makes room for itself. */
 let atEnd = true
-const stay = () => { if (atEnd) page.scrollTop = page.scrollHeight }
-page.addEventListener('scroll', () => { atEnd = page.scrollHeight - page.scrollTop - page.clientHeight < 80 })
+let place = 0
+const stay = () => { if (atEnd) { page.scrollTop = page.scrollHeight; place = page.scrollTop } }
+page.addEventListener('scroll', () => { // it comes late, and a page that grew meanwhile was not scrolled
+  if (page.scrollHeight - page.scrollTop - page.clientHeight < 80) atEnd = true
+  else if (page.scrollTop < place) atEnd = false
+  place = page.scrollTop
+})
 page.addEventListener('load', stay, true)
 
 function show() {
