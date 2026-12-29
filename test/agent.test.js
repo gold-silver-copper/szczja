@@ -403,19 +403,102 @@ test('an agent whose journal waits holds up nobody else', async () => {
   crashEverywhere(facts)
 })
 
-test('a grant taken away while the start of a tool is written is gone when it would run', async () => {
-  const held = heldStore(({ agent, kind }) => agent === 'a' && kind === 'tool')
+test('a grant taken from the agent above while the start of a tool is written is gone when it would run', async () => {
+  let holds = false
+  const held = heldStore(({ agent, kind }) => holds && agent === 'child' && kind === 'tool')
   let ran = 0
   const { runtime, said } = await pair(held.store, { tools: [tool('write', () => { ran++ }, { needs: ['disk'] })], capabilities: { disk: 1 }, spec: { grants: ['disk'] } })
-  const waits = said('a')
+  await runtime.agent('child', { model: 'main', tools: ['write'], grants: ['disk'], parent: 'a' })
+  await said('child')
+  equal(ran, 1)
+  holds = true
+  const waits = said('child')
   await eventually(() => held.go)
-  await runtime.agent('a', { model: 'main', tools: ['write'] })
+  await runtime.agent('a', { model: 'main' })
   held.go()
   await waits
-  equal(ran, 0)
+  equal(ran, 1)
   const all = await runtime.facts()
-  equal(all.find(({ of }) => all.some(({ n, kind }) => n === of && kind === 'tool')).outcome.ran, 'no')
+  equal(all.filter(({ type, of }) => type === 'ended' && all.some(({ n, kind }) => n === of && kind === 'tool')).map(({ outcome }) => outcome.ran ?? 'yes'), ['yes', 'no'])
   await runtime.close()
+})
+
+test('if what they share cannot be written, all stop', async () => {
+  const store = memoryStore()
+  let runs = 0
+  const { runtime } = await pair({ ...store, append: async (log, fact) => { if (fact.type === 'saved') throw new Error('disk full'); return store.append(log, fact) } }, { tools: [tool('write', (_, { signal }) => { runs++; return new Promise((_, reject) => { signal.addEventListener('abort', () => reject(signal.reason)) }) })] })
+  await runtime.send('a', 'go')
+  await eventually(() => runs === 1)
+  const waits = fails(runtime.idle('a'), 'journal')
+  await fails(runtime.save('key', 1), 'journal')
+  await waits
+  await fails(runtime.send('b', 'go'), 'journal')
+  await runtime.close()
+  const next = await pair(store)
+  equal(await next.said('b'), 'done')
+  await next.runtime.close()
+  equal(judgeJournal(await next.runtime.facts()), [])
+})
+
+test('what an agent is told to be changes between two of its facts, and not beside one', async () => {
+  let holds = false
+  const held = heldStore(({ type }) => holds && type === 'agent')
+  const { runtime, said } = await pair(held.store)
+  holds = true
+  const changing = runtime.agent('a', { model: 'main', tools: ['write'], system: 'someone else' })
+  await eventually(() => held.go)
+  const waits = said('a')
+  equal(await said('b'), 'done')
+  held.go()
+  await changing
+  await waits
+  equal(await verifyJournal(await runtime.facts(), [tool('write')]), [])
+  await runtime.close()
+})
+
+test('a stop that waits for one agent leaves alone what another was given meanwhile', async () => {
+  const held = heldStore(({ agent, type }) => agent === 'a' && type === 'message')
+  let finish
+  const { runtime, said } = await pair(held.store, { tools: [tool('write', () => new Promise(resolve => { finish = resolve }))] })
+  await runtime.agent('child', { model: 'main', tools: ['write'], parent: 'a' })
+  const sent = runtime.send('a', 'go')
+  await eventually(() => held.go)
+  const stopped = runtime.stop('a')
+  for (let at = 0; at < 5; at++) await turn() // by now the child is stopped, which did nothing
+  const waits = said('child')
+  await eventually(() => finish)
+  held.go()
+  await sent
+  await stopped
+  finish('done')
+  equal(await waits, 'done')
+  equal(ends((await runtime.facts()).map((fact, at, all) => ({ ...fact, of: all.findIndex(({ n }) => n === fact.of) + 1 }))).at(-1), 'answered')
+  await runtime.close()
+})
+
+test('a session whose recovery fails is let go only once nothing more is written', async () => {
+  const store = memoryStore()
+  const first = await pair(store, { tools: [tool('write', never)] })
+  for (const name of ['a', 'b']) await first.runtime.send(name, 'go')
+  await eventually(() => first.runtime.view().agents.every(({ open }) => open.some(({ kind }) => kind === 'tool')))
+  const copy = memoryStore()
+  for (const log of ['journal:main', 'agent:["main","a"]', 'agent:["main","b"]']) for (const fact of await store.read(log)) await copy.append(log, fact)
+  let go
+  const options = { models: { main: scripted().model('main') }, tools: [tool('write')] }
+  const opening = openRuntime({ ...options, store: { ...copy, append: async (log, fact) => {
+    if (log.includes('"a"')) throw new Error('disk full')
+    if (!go) await new Promise(resolve => { go = resolve })
+    return copy.append(log, fact)
+  } } }).then(() => 'open', error => error.code)
+  await eventually(() => go)
+  for (let at = 0; at < 5; at++) await turn()
+  await fails(openRuntime({ ...options, store: copy }), 'busy')
+  go()
+  equal(await opening, 'journal')
+  const next = await openRuntime({ ...options, store: copy })
+  equal(judgeJournal(await next.facts()), [])
+  await next.close()
+  await first.runtime.close()
 })
 
 test('a session opens after a crash between any two writes of agents that work side by side', async () => {
@@ -437,13 +520,62 @@ test('a session opens after a crash between any two writes of agents that work s
     for (const [log, fact] of writes.slice(0, kept)) await disk.append(log, fact)
     let before
     for (let time = 0; time < 2; time++) {
-      const next = await openRuntime({ store: disk, ...options })
+      const recovering = []
+      const next = await openRuntime({ store: { ...disk, append: async (log, fact) => { recovering.push([log, fact]); return disk.append(log, fact) } }, ...options })
       equal(judgeJournal(await next.facts()), [], `died after write ${kept}`)
+      for (let again = 1; again < recovering.length; again++) { // it died once more, while it recovered
+        const twice = memoryStore()
+        for (const [log, fact] of [...writes.slice(0, kept), ...recovering.slice(0, again)]) await twice.append(log, fact)
+        const last = await openRuntime({ store: twice, ...options })
+        equal(judgeJournal(await last.facts()), [], `died after write ${kept} and ${again} of the recovery`)
+        await last.close()
+      }
       if (time) equal(next.view(), before, `died after write ${kept}, and the second start differs`)
       before = next.view()
       await next.close()
     }
   }
+})
+
+test('a history that is read while agents write holds together, and a session has one name', async () => {
+  const store = memoryStore()
+  const slow = { ...store, read: async log => { const facts = await store.read(log); await turn(); return facts } }
+  const { runtime, said } = await pair(slow, { session: 1 })
+  let busy = true
+  const work = Promise.all(['a', 'b'].map(async name => { for (let at = 0; at < 10; at++) await said(name) })).finally(() => { busy = false })
+  while (busy) {
+    const facts = await runtime.facts()
+    equal(judgeJournal(facts, { whole: false }), [])
+    equal(await verifyJournal(facts, [tool('write')]), [])
+  }
+  await work
+  const before = runtime.view()
+  await runtime.close()
+  const next = await openRuntime({ store, session: '1', models: { main: scripted().model('main') }, tools: [tool('write')] })
+  equal(next.view(), before)
+  await next.close()
+})
+
+test('a session is let go only once nothing more is written, also if what they share is broken', async () => {
+  const store = memoryStore()
+  let go
+  const { runtime } = await pair({ ...store, append: async (log, fact) => {
+    if (fact.type === 'saved') throw new Error('disk full')
+    if (fact.type === 'message') await new Promise(resolve => { go = resolve })
+    return store.append(log, fact)
+  } })
+  const sent = runtime.send('a', 'go').catch(() => {})
+  await eventually(() => go)
+  await fails(runtime.save('key', 1), 'journal')
+  const closed = runtime.close()
+  for (let at = 0; at < 5; at++) await turn()
+  await fails(openRuntime({ store, models: {} }), 'busy')
+  go()
+  await sent
+  await closed
+  const next = await pair(store)
+  equal(judgeJournal(await next.runtime.facts()), [])
+  await next.runtime.close()
 })
 
 test('a session from before agents had journals of their own goes on', async () => {
@@ -453,9 +585,19 @@ test('a session from before agents had journals of their own goes on', async () 
   await runtime.save('key', 1)
   const before = runtime.view()
   const old = memoryStore()
-  for (const { n, ...fact } of await runtime.facts()) await old.append('journal:main', fact)
+  const all = await runtime.facts()
+  for (const { n, ...fact } of all) await old.append('journal:main', fact)
   await runtime.close()
-  const open = () => openRuntime({ store: old, models: { main: scripted({ chat: () => 'still here' }).model('main') }, tools: [tool('write')] })
+  const open = (store = old) => openRuntime({ store, models: { main: scripted({ chat: () => 'still here' }).model('main') }, tools: [tool('write')] })
+  for (let kept = 0; kept <= all.length; kept++) { // also one that the program from before left open
+    const cut = memoryStore()
+    for (const { n, ...fact } of all.slice(0, kept)) await cut.append('journal:main', fact)
+    for (let time = 0; time < 2; time++) {
+      const some = await open(cut)
+      equal(judgeJournal(await some.facts()), [], `it had ${kept} facts`)
+      await some.close()
+    }
+  }
   let next = await open()
   equal(next.view(), before)
   equal(next.saved('key'), 1)
@@ -1025,6 +1167,7 @@ test('the laws of a journal notice each planted mistake', async () => {
   const laws = facts => judgeJournal(facts).map(({ law }) => law)
   ok(laws(good.toSpliced(at('ended'), 1)).includes('ends-once'))
   ok(laws([...good, good.at(-1)]).includes('ends-once'))
+  ok(laws([...good, good.at(-1)]).includes('one-number-each'))
   const call = good.find(({ kind }) => kind === 'tool')
   ok(laws([...good, call]).includes('nothing-after-the-end'))
   ok(laws([...good, call]).includes('one-result-per-call'))

@@ -45,9 +45,11 @@ is written down. So nothing counts that is not on disk, and no rule can fail hal
 Each agent has a journal of its own, and one that they share says who there is, what they may do and what is
 saved. Facts are numbered across all of them, so sorted by number they are one history. With one journal for
 all, 100 agents waited for each other's writes, and a write that failed or hung stopped every one of them.
-Two things follow. A fact of one agent may depend on another's only if that one counts already, as a question
-does on the agent it is for. And a grant can go while the start of a tool is written, so it is looked at again
-before the tool runs. A session from before has all its facts in the shared journal and goes on from there.
+If the shared one cannot be written everyone stops, since nobody knows then who may do what.
+Three things follow. A fact of one agent may depend on another's only if that one counts already, as a question
+does on the agent it is for. An agent's journal waits while the agent is changed, so the numbers say which of
+its requests came before. And a grant can go above it while the start of a tool is written, so that is looked at
+again before the tool runs. An answer that a gate gave without running anything stands once it is written. A session from before has all its facts in the shared journal and goes on from there.
 
 Whether an agent is busy or on a call is read from the open spans and kept nowhere. Plugins still have
 three hooks. One that wraps a span would be shorter, but a plugin listed after the approval could then

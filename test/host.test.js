@@ -26,6 +26,16 @@ test('a folder keeps values, bytes and a journal', () => inFolder(async folder =
   equal(await next.get('nothing'), undefined)
 }))
 
+test('a journal can be read while it is written', () => inFolder(async folder => {
+  const store = await directoryStore(folder)
+  const all = Array.from({ length: 40 }, (_, n) => ({ n, text: 'x'.repeat(5000) }))
+  let busy = true
+  const writing = (async () => { for (const one of all) await store.append('log', one) })().finally(() => { busy = false })
+  while (busy) { const seen = await store.read('log'); equal(seen, all.slice(0, seen.length)) }
+  await writing
+  equal(await store.read('log'), all)
+}))
+
 test('a line that a crash cut short is set aside, and a second writer is noticed', () => inFolder(async folder => {
   const store = await directoryStore(folder)
   await store.append('log', { n: 1 })

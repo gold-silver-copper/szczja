@@ -183,6 +183,7 @@ const RULES = {
 export function judge(state, fact) {
   must(Object.hasOwn(RULES, fact?.type), `No such fact: ${fact?.type}`)
   const { n = state.n + 1 } = fact
+  must(Number.isSafeInteger(n) && n > state.n, `${n} is no number that can come after ${state.n}`)
   const rule = RULES[fact.type](state, { ...fact, n })
   rule.next()
   return () => { rule.next(); state.n = Math.max(state.n, n) }

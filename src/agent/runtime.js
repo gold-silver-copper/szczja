@@ -24,7 +24,7 @@ const schemas = tools => tools.map(({ name, description, parameters }) => ({ nam
  * plugins prepare it, gates decide on it, it is written down, it runs, plugins review what came of
  * it, and that is written down. What the journals hold is what happened; the rest is a view. Each agent has a
  * journal of its own, so one that cannot be written, or waits, stops that agent and no other. Who there is,
- * what they may do and what is saved is in one that they share.
+ * what they may do and what is saved is in one that they share, and if that cannot be written all stop.
  *
  *   tool     { name, description, parameters, writes = true, needs = [], run(args, ctx) }
  *   plugin   { name, prepare?(span, ctx), gate?(span, ctx), review?(span, outcome, ctx) }
@@ -39,11 +39,13 @@ export async function openRuntime({
   const named = new Map(tools.map(tool => [tool.name, tool]))
   if (named.size < tools.length) throw new RigError('setup', 'Two tools have the same name')
   if (!(maxSteps >= 1)) throw new RigError('setup', 'A turn needs a step')
-  const journalOf = name => name ? `agent:${JSON.stringify([session, name])}` : `journal:${session}`
+  const journalOf = name => name ? `agent:${JSON.stringify([`${session}`, name])}` : `journal:${session}`
   const release = await store.lock(`session:${session}`)
   let state
   /** The number of the newest fact, also while it is being written and does not count yet. */
   let given = 0
+  /** The numbers of facts that are being written now, or that perhaps were and never count here. */
+  const unsure = new Set()
   /** Why nothing at all can be written any more, or null. */
   let shut = null
   /**
@@ -73,15 +75,20 @@ export async function openRuntime({
     const fact = freeze(plain({ ...made, n: given + 1, time: Date.now() }))
     const count = judge(state, fact)
     given = fact.n
+    unsure.add(given)
     try { await store.append(journalOf(at.name), fact) } catch (error) {
       // Nobody knows whether it was written, so nothing may follow it there. A restart reads the truth.
       at.broken = new RigError('journal', `The journal of ${at.name || 'the session'} cannot be written: ${error.message}`, { cause: error })
-      for (const { agent, stop } of [...roots]) if (agent === at.name) stop(at.broken)
-      calls.get(at.name)?.abort(at.broken)
-      at.changed.resolve()
+      // What is shared says who may do what. If that is in doubt, nobody goes on.
+      if (!at.name) shut = at.broken
+      const isHit = name => !at.name || name === at.name
+      for (const { agent, stop } of [...roots]) if (isHit(agent)) stop(at.broken)
+      for (const [agent, call] of calls) if (isHit(agent)) call.abort(at.broken)
+      for (const one of at.name ? [at] : lanes.values()) one.changed.resolve()
       tell({ type: 'broken', agent: at.name || undefined, message: at.broken.message })
       throw at.broken
     }
+    unsure.delete(fact.n)
     count()
     tell({ type: 'fact', n: fact.n, fact })
     return fact
@@ -219,7 +226,7 @@ export async function openRuntime({
     })
     if (began.outcome) return began
 
-    // While that was written it may have lost a grant, which is written elsewhere.
+    // While that was written an agent above it may have lost a grant, which is written elsewhere.
     let outcome = judged(state) ?? await run(began, signal, scope => work(began.input, scope), salvage)
     for (const plugin of plugins) {
       if (!plugin.review) continue
@@ -376,14 +383,14 @@ export async function openRuntime({
    */
   async function halt(names, why) {
     const reached = name => names.some(top => isBelow(state, name, top))
-    const cut = () => { for (const { agent, stop } of [...roots]) if (reached(agent)) stop(stopped(why)) }
-    cut() // at once, and again for what is just being written down
+    const cut = test => { for (const { agent, stop } of [...roots]) if (test(agent)) stop(stopped(why)) }
+    cut(reached) // at once, and below again for what is just being written down
     const back = []
     // Each by itself, so none waits for another.
     await Promise.all([...state.agents.values()].filter(({ name }) => reached(name)).map(async one => {
       let going = []
       await emit(one.name, state => {
-        cut()
+        cut(agent => agent === one.name)
         going = [...state.open.values()].filter(({ kind, agent }) => kind !== 'voice' && agent === one.name).map(({ n }) => n)
         back.push(...unseen([one]))
         return recall([one])
@@ -399,10 +406,10 @@ export async function openRuntime({
    */
   async function talk(agent, { player, setup = {}, signal } = {}) {
     enter()
-    const { spec, log } = agentOf(state, agent)
+    let { spec, log } = agentOf(state, agent)
     if (!spec.voice) throw new RigError('unsupported', `${agent} has no voice model`)
     if (calls.has(agent)) throw new RigError('busy', `${agent} is on a call`)
-    const model = modelOf(spec.voice)
+    modelOf(spec.voice)
     const end = new AbortController()
     const either = AbortSignal.any([end.signal, ...signal ? [signal] : []])
     let tools = new AbortController()
@@ -415,10 +422,12 @@ export async function openRuntime({
       // Written down before anyone is called, as with everything that reaches out.
       [{ n }] = await emit(agent, () => {
         either.throwIfAborted()
+        spec = agentOf(state, agent).spec // it may have been changed meanwhile
+        modelOf(spec.voice)
         return { type: 'began', kind: 'voice', agent, name: spec.voice }
       })
       either.throwIfAborted()
-      const dialled = call(model, 'voice', {
+      const dialled = call(modelOf(spec.voice), 'voice', {
         ...setup, instructions: spec.system, history: project({ log }), tools: schemas(spec.tools.map(name => named.get(name))),
       }, { player, artifacts, signal: either })
       const session = await until(either, dialled).catch(error => {
@@ -466,25 +475,37 @@ export async function openRuntime({
       await emit('', null)
     } catch (error) { complain(error) }
     shut ??= new RigError('closed', 'The session is closed')
+    await Promise.all([...lanes.values()].map(({ queue }) => queue(() => {}))) // what is being written ends while the session is still ours
     await release()
     return back
   }
 
-  /** All facts of the session in the order of their numbers. One without a number is from before agents had journals. */
-  async function facts() {
+  /**
+   * All facts that count now, or up to `newest`, in the order of their numbers. One without a number is from
+   * before agents had journals.
+   */
+  async function facts(newest = given) {
+    const not = new Set(unsure)
     const shared = (await store.read(journalOf(''))).map((fact, at) => ({ n: at + 1, ...fact }))
     const names = new Set(shared.filter(({ type }) => type === 'agent').map(({ agent }) => agent))
     const own = await Promise.all([...names].map(name => store.read(journalOf(name))))
-    return [shared, ...own].flat().sort((a, b) => a.n - b.n)
+    return [shared, ...own].flat().filter(({ n }) => n <= newest && !not.has(n)).sort((a, b) => a.n - b.n)
   }
 
-  try { state = fold((await facts()).map(fact => freeze(fact))) } catch (error) { await release(); throw error }
+  try { state = fold((await facts(Infinity)).map(fact => freeze(fact))) } catch (error) { await release(); throw error }
   /** What was typed before a crash and no model saw. It is the user's again. */
   const recalled = unseen([...state.agents.values()]).map(textOf)
   given = state.n
   try {
-    const left = Map.groupBy(recovery(state), ({ agent, of }) => agent ?? state.open.get(of).agent)
-    await Promise.all([...left].map(([name, facts]) => emit(name, facts)))
+    const left = recovery(state).map(fact => ({ fact, name: fact.agent ?? state.open.get(fact.of).agent }))
+    // What goes back to the user is recalled last, so it is not lost if something else cannot be written.
+    for (const isLast of [false, true]) {
+      const now = Map.groupBy(left.filter(({ fact }) => (fact.type === 'recalled') === isLast), ({ name }) => name)
+      // All of them, also if one fails: nothing may be written any more once the session is let go.
+      const done = await Promise.allSettled([...now].map(([name, some]) => emit(name, some.map(({ fact }) => fact))))
+      const failed = done.find(({ status }) => status === 'rejected')
+      if (failed) throw failed.reason
+    }
   } catch (error) { await release(); throw error }
 
   return {
@@ -495,7 +516,9 @@ export async function openRuntime({
       enter()
       for (const one of [model, voice]) if (one !== undefined) modelOf(one)
       for (const tool of tools) if (!named.has(tool)) throw new RigError('tool', `There is no tool ${tool}`)
-      await emit('', { type: 'agent', agent: name, spec: { model, voice, system, tools, grants, options, parent } })
+      if (!name) throw new RigError('fact', 'An agent needs a name')
+      // Its own journal waits meanwhile, so the numbers say what it did before the change and what after.
+      await lane(name).queue(() => emit('', { type: 'agent', agent: name, spec: { model, voice, system, tools, grants, options, parent } }))
     },
 
     /**
@@ -522,7 +545,7 @@ export async function openRuntime({
 
     /** Calls `listener` with each fact (`fact`) and each piece of a reply (`delta`) from now on. */
     watch: listen,
-    facts,
+    facts: () => facts(),
     messages: agent => project(agentOf(state, agent)),
     /** All there is to show, as plain data. With `watch` in the same step, nothing is missed or doubled. */
     view: () => structuredClone({

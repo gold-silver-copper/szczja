@@ -66,9 +66,12 @@ export function judgeJournal(facts, { whole = true } = {}) {
   const slots = new Map()
   const used = new Map()
   const sent = new Set()
+  let last = 0
   const within = n => [...spans].filter(([, { parent, open }]) => open && parent === n)
   facts.forEach((fact, at) => {
     const { n = at + 1, type, kind, parent, reply, writes, of, message } = fact
+    if (!Number.isSafeInteger(n) || n <= last) say(at, 'one-number-each', `${n} came after ${last}`)
+    last = Math.max(last, n)
     if (type === 'message') sent.add(n)
     if (type === 'began') {
       if (parent !== undefined && !spans.get(parent)?.open) say(at, 'nothing-after-the-end', `${n} is in ${parent}, which is not open`)
