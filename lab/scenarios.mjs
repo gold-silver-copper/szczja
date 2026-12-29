@@ -7,10 +7,11 @@ import { callsOf, judgeJournal, memoryStore, Player, scripted, textOf } from '..
 import { sound } from '../src/providers/scripted-call.js'
 import { openRuntime as baseline } from '../src/agent/runtime.js'
 import { openRuntime as lanes } from './lanes/runtime.js'
+import { openRuntime as pure } from './pure/runtime.js'
 import { placed } from './placed.js'
 
 const [, , kernel, only] = process.argv
-const KERNELS = { baseline, lanes, shared: options => lanes({ ...options, journals: 'shared' }) }
+const KERNELS = { baseline, pure, lanes, shared: options => lanes({ ...options, journals: 'shared' }) }
 const open = KERNELS[kernel]
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const never = () => new Promise(() => {})

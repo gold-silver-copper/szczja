@@ -8,7 +8,7 @@ jobs:
     timeout-minutes: 8
     strategy:
       fail-fast: false
-      matrix: { run: ['node test/run.js', 'bun test/run.js', 'deno run -A test/run.js'] }
+      matrix: { run: ['node test/run.js', 'bun test/run.js', 'deno run -A test/run.js'], kernel: [lanes, pure] }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -18,24 +18,12 @@ jobs:
       - if: startsWith(matrix.run, 'deno')
         uses: denoland/setup-deno@v2
       - run: ${{ matrix.run }}
-      - run: node lab/swap.mjs
+      - run: node lab/swap.mjs ${{ matrix.kernel }}
       - run: ${{ matrix.run }}
-  hundred:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { trial: [1, 2, 3] } }
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with: { node-version: 22 }
-      - run: node lab/judge.mjs result.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: 'result-${{ matrix.trial }}', path: result.json }
   scenarios:
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    strategy: { fail-fast: false, matrix: { kernel: [baseline, shared, lanes] } }
+    strategy: { fail-fast: false, matrix: { kernel: [baseline, pure, shared, lanes] } }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -54,3 +42,11 @@ jobs:
       - if: startsWith(matrix.run, 'deno')
         uses: denoland/setup-deno@v2
       - run: ${{ matrix.run }} lab/starve.mjs
+  long:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: node --expose-gc lab/long.mjs
