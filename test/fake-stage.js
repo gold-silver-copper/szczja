@@ -30,11 +30,11 @@ export function fakeStage() {
 export const GOOD = `
 let agent
 host.onmessage = ({ data }) => {
-  if (data.type !== 'view') return
-  agent = data.view.agents[0].name
-  screen.view = data.view
-  screen.text = JSON.stringify(data.view)
+  if (data.name !== 'view') return
+  agent = data.value.agents[0].name
+  screen.view = data.value
+  screen.text = JSON.stringify(data.value)
   ready()
 }
-screen.type = text => host.postMessage({ type: 'send', agent, text })
+screen.type = text => host.postMessage({ id: 1, name: 'send', value: { agent, text } })
 `

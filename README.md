@@ -29,16 +29,16 @@ merged over what is sent. `openai({ base, fetch })` speaks to Ollama, llama.cpp 
 ## Voice
 
 ```js
-import { talk } from './src/index.js'
+import { call } from './src/index.js'
 
-const session = await talk(ai.model('gpt-realtime-mini'), { instructions: 'Be brief.', tools }, { player })
+const session = await call(ai.model('gpt-realtime-mini'), 'voice', { instructions: 'Be brief.', tools }, { player })
 session.listen(event => { if (event.type === 'call') session.answer(event.reply, event.call, run(event)) })
 await session.ready
 session.mic(pcm) // at any time, also while it speaks
 ```
 
 When the person speaks over a reply it stops where it was heard, and the provider forgets the rest.
-`openai` needs a `socket` for this; `scripts/live-smoke.mjs` shows one.
+`fetch` asks for a secret that is good for this call alone, and only that reaches the socket.
 
 ## Agents
 

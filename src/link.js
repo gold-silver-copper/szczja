@@ -1,57 +1,46 @@
 import { RigError } from './errors.js'
+import { outlet } from './outlet.js'
 
 /**
- * A link carries text frames both ways:
+ * A link carries text both ways:
  *
- *   send(frame)   close()   backlog() -> bytes not sent yet
- *   listen({ frame, close })   once; what came earlier is kept until then
+ *   send(data)   close()   backlog() -> bytes not sent yet
+ *   listen(event => ...)   { type: 'frame', data } and once { type: 'close', why }, kept until then
+ *
+ * This one is a WebSocket. `WebSocket` is a global in browsers, Node 22, Bun and Deno.
  */
-function inbox() {
-  let listener
-  let waiting = []
-  const give = (kind, value) => { if (listener) listener[kind]?.(value); else waiting.push([kind, value]) }
-  return {
-    give,
-    listen(next) {
-      listener = next
-      const held = waiting
-      waiting = []
-      for (const [kind, value] of held) give(kind, value)
-    },
-  }
-}
-
-/** A WebSocket as a link. `WebSocket` is a global in browsers, Node 22, Bun and Deno. */
 export function webSocketLink(url, { protocols = [], signal, WebSocket = globalThis.WebSocket } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason)
     const socket = new WebSocket(url, protocols)
-    const { give, listen } = inbox()
+    const { tell, listen } = outlet({ hold: true })
     const cut = () => { socket.close(); reject(signal.reason) }
     signal?.addEventListener('abort', cut, { once: true })
     socket.onopen = () => {
       signal?.removeEventListener('abort', cut)
-      resolve({ listen, send: frame => { if (socket.readyState === 1) socket.send(frame) }, close: () => socket.close(), backlog: () => socket.bufferedAmount })
+      resolve({ listen, send: data => { if (socket.readyState === 1) socket.send(data) }, close: () => socket.close(), backlog: () => socket.bufferedAmount })
     }
-    socket.onmessage = ({ data }) => give('frame', data)
+    socket.onmessage = ({ data }) => tell({ type: 'frame', data })
     socket.onerror = () => reject(new RigError('link', 'The connection failed'))
-    socket.onclose = ({ code, reason }) => { reject(new RigError('link', 'The connection was refused')); give('close', reason || `The connection closed (${code})`) }
+    socket.onclose = ({ code, reason }) => {
+      reject(new RigError('link', 'The connection was refused'))
+      tell({ type: 'close', why: reason || `The connection closed (${code})` })
+    }
   })
 }
 
 /** Two linked ends in memory. Frames arrive in order and never inside `send`. */
 export function memoryLink() {
-  const boxes = [inbox(), inbox()]
+  const ends = [outlet({ hold: true }), outlet({ hold: true })]
   let open = true
-  const end = (mine, other) => ({
-    listen: mine.listen,
-    send(frame) { if (open) queueMicrotask(() => other.give('frame', frame)) },
+  return ends.map(({ listen }, at) => ({
+    listen,
+    send(data) { if (open) queueMicrotask(() => ends[1 - at].tell({ type: 'frame', data })) },
     close() {
       if (!open) return
       open = false
-      queueMicrotask(() => { for (const box of boxes) box.give('close', 'closed') })
+      queueMicrotask(() => { for (const { tell } of ends) tell({ type: 'close', why: 'closed' }) })
     },
     backlog: () => 0,
-  })
-  return [end(boxes[0], boxes[1]), end(boxes[1], boxes[0])]
+  }))
 }

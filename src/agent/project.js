@@ -1,4 +1,6 @@
+import { digest } from '../bytes.js'
 import { callsOf, text, textOf } from '../content.js'
+import { judge, newState } from './state.js'
 
 const RAN = {
   no: '',
@@ -22,7 +24,7 @@ export function project(agent) {
   return agent.log.flatMap(entry => {
     switch (entry.kind) {
       case 'message':
-        return [entry.by === 'user' ? entry.message : { ...entry.message, parts: [text(`[from ${entry.by}]`), ...entry.message.parts] }]
+        return [{ role: 'user', parts: [...entry.by === 'user' ? [] : [text(`[from ${entry.by}]`)], ...entry.parts] }]
       case 'reply': {
         if (entry.stopped) { // what it asked for never ran, and unfinished thinking is no use to anyone
           const said = textOf(entry.message)
@@ -33,7 +35,7 @@ export function project(agent) {
         return [...entry.message.parts.length ? [entry.message] : [], ...results.length ? [{ role: 'tool', results }] : []]
       }
       case 'ended':
-        return entry.how === 'answered' ? [] : [note(entry.how === 'stopped' ? `This request was stopped: ${entry.why}` : `This request failed: ${entry.why}`)]
+        return entry.outcome.ok ? [] : [note(`This request did not finish. ${entry.outcome.error.message}`)]
       case 'heard': return [{ role: 'user', parts: [text(entry.text)] }]
       case 'said': return entry.cut && !entry.heard ? [] : [ // what nobody heard was not said
         ...entry.text.trim() ? [{ role: 'assistant', parts: [text(entry.text)], stop: { reason: 'stop' } }] : [],
@@ -41,7 +43,7 @@ export function project(agent) {
       ]
       case 'call': {
         if (!entry.outcome) return []
-        const id = `voice-${entry.effect}`
+        const id = `voice-${entry.n}`
         return [
           { role: 'assistant', parts: [{ type: 'call', id, name: entry.name, args: JSON.stringify(entry.input?.args ?? {}) }], stop: { reason: 'calls' } },
           { role: 'tool', results: [{ call: id, name: entry.name, parts: resultParts(entry.outcome), error: !entry.outcome.ok }] },
@@ -60,4 +62,20 @@ export function requestOf(agent, { tools, context = [], options = {} }, schemas)
     tools: tools.map(name => schemas.get(name)).filter(Boolean).map(({ name, description, parameters }) => ({ name, description, parameters })),
     ...options,
   }
+}
+
+/**
+ * Replays a journal without a model: rebuilds each chat request from the facts before it and compares
+ * digests. `tools` are the tools of that session. Returns the numbers of those that differ, so an
+ * empty list says that what each model read is what the journal says it read.
+ */
+export async function verifyJournal(facts, tools = []) {
+  const schemas = new Map(tools.map(tool => [tool.name, tool]))
+  const state = newState()
+  const differ = []
+  for (const fact of facts) {
+    if (fact.request && await digest(requestOf(state.agents.get(fact.agent), fact.input, schemas)) !== fact.request) differ.push(state.n + 1)
+    judge(state, fact)()
+  }
+  return differ
 }

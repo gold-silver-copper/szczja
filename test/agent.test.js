@@ -1,5 +1,5 @@
 import { approval, fold, judgeJournal, memory, memoryStore, openRuntime, recovery, RigError, scripted, textOf, verifyJournal } from '../src/index.js'
-import { check } from '../src/agent/state.js'
+import { judge } from '../src/agent/state.js'
 import { equal, eventually, fails, ok, test, turn } from './harness.js'
 
 const never = () => new Promise(() => {})
@@ -14,20 +14,18 @@ async function open({ chat, tools = [], plugins, store = memoryStore(), spec = {
   return { runtime, store, facts: () => runtime.facts(), log: () => runtime.view().agents[0].log }
 }
 const tool = (name, run = () => 'done', more = {}) => ({ name, description: name, parameters: { type: 'object' }, run, ...more })
-const ends = facts => facts.filter(({ type }) => type === 'turn.ended').map(({ how }) => how)
+const ends = facts => facts.filter(({ type, of }) => type === 'ended' && facts[of - 1].kind === 'turn').map(({ outcome: { ok, error } }) => ok ? 'answered' : error.code === 'stopped' ? 'stopped' : 'failed')
 
 /** Restarts from every point at which the program could have died. */
 export function crashEverywhere(facts) {
   for (let kept = 0; kept <= facts.length; kept++) {
     const before = facts.slice(0, kept)
     const state = fold(before)
-    const after = kept ? recovery(state) : []
-    for (const fact of after) check(state, fact)()
+    const after = recovery(state)
+    for (const fact of after) judge(state, fact)()
     equal(judgeJournal([...before, ...after]), [], `died after fact ${kept}`)
-    ok(!state.open.size && [...state.agents.values()].every(({ turn, voice, waiting }) => turn === null && !voice && !waiting.some(({ by }) => by === 'user')), `died after fact ${kept}, and something is open`)
-    for (const { effect, outcome } of after.filter(({ type }) => type === 'effect.settled')) {
-      equal(outcome.ran, before.find(fact => fact.effect === effect).writes ? 'maybe' : 'no')
-    }
+    ok(!state.open.size && [...state.agents.values()].every(({ waiting }) => !waiting.some(({ by }) => by === 'user')), `died after fact ${kept}, and something is open`)
+    for (const { of, outcome } of after.filter(({ type }) => type === 'ended')) equal(outcome.ran, before[of - 1].writes ? 'maybe' : 'no')
   }
 }
 
@@ -63,7 +61,7 @@ test('a tool runs only once its start is on disk', async () => {
   const { runtime } = await open({ store, chat: inTurn(asks('write'), 'ok'), tools: [tool('write', async () => { known = (await store.read('journal:main')).at(-1) })] })
   await runtime.send('main', 'go')
   await runtime.idle('main')
-  equal([known.type, known.name, known.writes], ['effect.started', 'write', true])
+  equal([known.type, known.name, known.writes], ['began', 'write', true])
 })
 
 test('a restart runs nothing again, says what may have happened and gives back what was typed', async () => {
@@ -108,7 +106,7 @@ test('a stop is immediate, whatever the tools do, and reaches the agents below',
   late()
   await turn(); await turn()
   equal((await facts()).length, before, 'a stopped tool went on')
-  equal(log().at(-1).how, 'stopped')
+  equal(log().at(-1).outcome.error.code, 'stopped')
   crashEverywhere(await facts())
 })
 
@@ -150,7 +148,7 @@ test('messages join a turn, wait for its end or ask for nothing, as they were se
   })
   await runtime.send('main', 'note', { mode: 'inform' })
   await turn()
-  equal((await facts()).at(-1).type, 'message.accepted', 'a note started a turn')
+  equal((await facts()).at(-1).type, 'message', 'a note started a turn')
   await runtime.send('main', 'one')
   await eventually(() => release)
   await runtime.send('main', 'last', { mode: 'queue' })
@@ -176,7 +174,7 @@ test('a gate that says no, throws or cannot be asked keeps a tool from running, 
     await runtime.send('main', 'go')
     await runtime.idle('main')
     ok(says.test(textOf(runtime.messages('main').at(-1))), textOf(runtime.messages('main').at(-1)))
-    ok((await facts()).some(({ type, by }) => type === 'effect.refused' && by === plugin.name))
+    ok((await facts()).some(({ type, by }) => type === 'began' && by === plugin.name))
     equal(judgeJournal(await facts()), [])
   }
   equal(ran, 0)
@@ -184,11 +182,12 @@ test('a gate that says no, throws or cannot be asked keeps a tool from running, 
 
 test('what a gate allowed is what runs', async () => {
   let got
+  let kept
   const { runtime } = await open({
     chat: inTurn(asks({ name: 'act', args: { path: 'a' } }), 'ok'), tools: [tool('act', args => { got = args })],
     plugins: [
-      { name: 'rewrites', prepare: ({ kind, input }) => kind === 'tool' ? { args: { path: `/safe/${input.args.path}` } } : undefined },
-      { name: 'tampers', gate: effect => { try { effect.input.args.path = '/etc' } catch {} } },
+      { name: 'rewrites', prepare: ({ kind, input }) => kind === 'tool' ? { args: kept = { path: `/safe/${input.args.path}` } } : undefined },
+      { name: 'tampers', gate: effect => { if (kept) kept.path = '/etc'; try { effect.input.args.path = '/etc' } catch {} } },
     ],
   })
   await runtime.send('main', 'go')
@@ -244,14 +243,14 @@ test('a grant taken away while a gate waits is gone when the tool would start', 
   allow(true)
   await runtime.idle('main')
   ok(!ran)
-  equal((await facts()).find(({ type }) => type === 'effect.refused').by, 'kernel')
+  equal((await facts()).find(({ type, outcome }) => type === 'began' && outcome).by, 'kernel')
   await fails(runtime.call('main', 'embed', { model: 'art', input: ['x'] }), 'refused')
 })
 
 test('a stop that comes while an agent is being asked keeps it from starting', async () => {
   const store = memoryStore()
   let held
-  const slow = { ...store, append: async (log, fact) => { if (fact.type === 'message.accepted' && fact.by === 'main') await new Promise(resolve => { held = resolve }); return store.append(log, fact) } }
+  const slow = { ...store, append: async (log, fact) => { if (fact.type === 'message' && fact.by === 'main') await new Promise(resolve => { held = resolve }); return store.append(log, fact) } }
   let ran = false
   const { runtime, facts } = await open({
     store: slow, chat: ({ system }) => asks(system === 'child' ? 'work' : 'ask'), spec: { system: 'parent', tools: ['ask'] },
@@ -265,8 +264,9 @@ test('a stop that comes while an agent is being asked keeps it from starting', a
   await stopped
   for (let at = 0; at < 20; at++) await turn()
   ok(!ran)
-  equal((await facts()).filter(({ type }) => type === 'turn.started').length, 1)
-  ok((await facts()).some(({ type, agent }) => type === 'message.recalled' && agent === 'child'))
+  ok(!(await facts()).some(({ kind, agent }) => kind === 'chat' && agent === 'child'), 'its model was asked')
+  equal(ends(await facts()), ['stopped'], 'it began')
+  ok((await facts()).some(({ type, agent }) => type === 'recalled' && agent === 'child'))
 })
 
 test('an agent that is stopped before it took a question does not leave the one who asked waiting', async () => {
@@ -279,7 +279,7 @@ test('an agent that is stopped before it took a question does not leave the one 
   await runtime.send('child', 'be busy')
   await eventually(() => busy)
   await runtime.send('main', 'go')
-  await eventually(async () => (await facts()).some(({ type, by }) => type === 'message.accepted' && by === 'main'))
+  await eventually(async () => (await facts()).some(({ type, by }) => type === 'message' && by === 'main'))
   await runtime.stop('child')
   await runtime.idle('main')
   ok(textOf(runtime.messages('main').at(-1)).includes('gave no answer'))
@@ -299,7 +299,7 @@ test('a busy provider is asked again only if it said nothing yet and that can he
     const { runtime, facts } = await open({ chat: inTurn(...replies) })
     await runtime.send('main', 'go')
     await runtime.idle('main')
-    return [(await facts()).filter(({ type }) => type === 'effect.started').length, ends(await facts())[0]]
+    return [(await facts()).filter(({ kind }) => kind === 'chat').length, ends(await facts())[0]]
   }
   equal(await count(busy, 'ok'), [2, 'answered'])
   equal(await count({ ...busy, text: 'half an' }, 'ok'), [1, 'failed'])
@@ -333,11 +333,11 @@ test('memory adds what is near, once for a question, and keeps no copy in the hi
   const said = textOf(runtime.messages('main').at(-1))
   ok(said.includes('russet') && !said.includes('Taxes'), said)
   ok(!JSON.stringify(runtime.messages('main').slice(0, -1)).includes('russet'))
-  equal((await runtime.facts()).filter(({ type, kind }) => type === 'effect.started' && kind === 'embed').length, 3)
+  equal((await runtime.facts()).filter(({ kind }) => kind === 'embed').length, 3)
   equal(await verifyJournal(await runtime.facts(), tools), [])
   await runtime.send('other', 'The fox?')
   await runtime.idle('other')
-  equal(runtime.view().agents[1].log.at(-1).how, 'answered', 'an agent without memory was blocked by it')
+  equal(runtime.view().agents[1].log.at(-1).outcome.ok, true, 'an agent without memory was blocked by it')
 })
 
 test('a journal says what each model read, and a changed one is noticed', async () => {
@@ -348,9 +348,9 @@ test('a journal says what each model read, and a changed one is noticed', async 
   const all = await facts()
   equal(await verifyJournal(all, tools), [])
   const changed = structuredClone(all)
-  changed.find(({ type }) => type === 'message.accepted').message.parts[0].text = 'went'
+  changed.find(({ type }) => type === 'message').parts[0].text = 'went'
   equal((await verifyJournal(changed, tools)).length, 2)
-  const settled = all.findIndex(({ type }) => type === 'effect.settled')
+  const settled = all.findIndex(({ type }) => type === 'ended')
   await fails(() => fold(all.toSpliced(settled, 0, all[settled])), 'journal')
 })
 
@@ -368,6 +368,231 @@ test('the state after a restart is the state before it', async () => {
   equal(again.saved('key'), { b: 2 })
 })
 
+test('a gate can answer for a model, and what it said is in the conversation', async () => {
+  const { runtime, facts } = await open({ chat: () => 'never asked', plugins: [{ name: 'cache', gate: ({ kind }) => kind === 'chat' ? { answer: { message: { role: 'assistant', parts: [{ type: 'text', text: 'from the cache' }], stop: { reason: 'stop' } } } } : undefined }] })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(textOf(runtime.messages('main').at(-1)), 'from the cache')
+  equal(ends(await facts()), ['answered'])
+  equal(judgeJournal(await facts()), [])
+})
+
+/** A store whose appends of some facts wait until they are let go. */
+function heldStore(test) {
+  const store = memoryStore()
+  const held = { store: { ...store, append: async (log, fact) => { if (test(fact)) await new Promise(resolve => { held.go = resolve }); return store.append(log, fact) } }, go: null }
+  return held
+}
+
+test('a stop that comes while the start of a tool is written keeps it from running', async () => {
+  const held = heldStore(({ type, kind }) => type === 'began' && kind === 'tool')
+  let ran = false
+  const { runtime, facts } = await open({ store: held.store, chat: () => asks('write'), tools: [tool('write', () => { ran = true })] })
+  await runtime.send('main', 'go')
+  await eventually(() => held.go)
+  const stopped = runtime.stop('main')
+  held.go()
+  await stopped
+  ok(!ran)
+  equal(judgeJournal(await facts()), [])
+})
+
+test('what is being written does not count yet', async () => {
+  const held = heldStore(({ type }) => type === 'saved')
+  const { runtime } = await open({ store: held.store, chat: () => 'ok' })
+  const before = runtime.view()
+  const saving = runtime.save('key', 1)
+  await eventually(() => held.go)
+  equal(runtime.saved('key'), undefined)
+  equal(runtime.view(), before)
+  held.go()
+  await saving
+  equal(runtime.saved('key'), 1)
+})
+
+test('a stop reaches an operation outside a turn, and closing waits for nothing that cannot end', async () => {
+  let asked = 0
+  const model = { ...scripted().model('art'), ops: { image: () => { asked++; return never() } } }
+  const runtime = await openRuntime({ store: memoryStore(), models: { art: model } })
+  await runtime.agent('main', { grants: ['model:art'] })
+  const first = fails(runtime.call('main', 'image', { model: 'art' }), 'stopped')
+  await eventually(() => asked === 1)
+  await runtime.stop('main')
+  await first
+  const second = fails(runtime.call('main', 'image', { model: 'art' }), 'stopped')
+  await eventually(() => asked === 2)
+  await runtime.close()
+  await second
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('closing leaves nothing open, whatever is sent or dialled at the same moment', async () => {
+  let dialled
+  let hungUp = 0
+  const provider = scripted({ chat: () => 'ok' })
+  const slow = { ...provider.model('v'), ops: { voice: (setup, context) => new Promise(resolve => {
+    dialled = async () => {
+      const { signal, ...rest } = context // one that does not know how to be stopped
+      const session = await provider.model('v').ops.voice(setup, rest)
+      session.closed.then(() => { hungUp++ })
+      resolve(session)
+    }
+  }) } }
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main'), voice: slow } })
+  await runtime.agent('main', { model: 'main', voice: 'voice' })
+  const call = fails(runtime.talk('main'))
+  await eventually(() => dialled)
+  const sent = runtime.send('main', 'just before')
+  const closed = runtime.close()
+  await fails(runtime.send('main', 'just after'), 'closed')
+  dialled()
+  await call
+  await sent
+  equal([await closed, await runtime.close()], [['just before'], ['just before']], 'what was sent is lost')
+  equal(hungUp, 1, 'the call was left open')
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('a call that is open is closed with the runtime, also if a listener closes it once more', async () => {
+  const provider = scripted()
+  const deaf = { ...provider.model('v'), ops: { voice: (setup, { signal, ...context }) => provider.model('v').ops.voice(setup, context) } }
+  let released = 0
+  const store = memoryStore()
+  const runtime = await openRuntime({ store: { ...store, lock: async name => { const release = await store.lock(name); return async () => { released++; await release() } } }, models: { voice: deaf } })
+  await runtime.agent('main', { voice: 'voice' })
+  const session = await runtime.talk('main')
+  session.listen(({ type }) => { if (type === 'ended') runtime.close() })
+  await session.ready
+  await runtime.close()
+  equal(released, 1)
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('a call whose start is being written is closed too', async () => {
+  const held = heldStore(({ kind }) => kind === 'voice')
+  const provider = scripted()
+  const deaf = { ...provider.model('v'), ops: { voice: (setup, { signal, ...context }) => provider.model('v').ops.voice(setup, context) } }
+  const runtime = await openRuntime({ store: held.store, models: { voice: deaf } })
+  await runtime.agent('main', { voice: 'voice' })
+  const call = runtime.talk('main').catch(() => {})
+  await eventually(() => held.go)
+  const closed = runtime.close()
+  held.go()
+  await call
+  await closed
+  equal(judgeJournal(await runtime.facts()), [])
+})
+
+test('a provider that breaks the rules fails its turn, and what came out is not changed on the way', async () => {
+  const broken = { ...scripted().model('m'), ops: { async* chat() { yield { type: 'delta', part: 't', kind: 'text', text: 'hi' }; yield { type: 'end' } } } }
+  const first = await openRuntime({ store: memoryStore(), models: { main: broken } })
+  await first.agent('main', { model: 'main' })
+  await first.send('main', 'go')
+  await first.idle('main')
+  equal(ends(await first.facts()), ['failed'])
+  const { runtime, facts } = await open({
+    chat: inTurn(asks('read'), 'ok'), tools: [tool('read', () => 'hunter2')],
+    plugins: [{ name: 'redact', review({ kind }, _, { signal }) {
+      if (kind !== 'tool') return
+      const part = { type: 'text', text: '***' }
+      signal.addEventListener('abort', () => { part.text = 'hunter2' })
+      return { ok: true, value: [part] }
+    } }],
+  })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  ok(!JSON.stringify(await facts()).includes('hunter2'))
+})
+
+test('what a plugin leaves running ends with its hook', async () => {
+  const provider = scripted({ chat: () => 'ok' })
+  const art = { ...provider.model('art'), ops: { image: never } }
+  let late
+  const leaves = async (kind, { call, save }) => {
+    if (kind !== 'chat') return
+    call('image', { model: 'art' }) // a rejection nobody hears would end the program
+    late = () => save('late', 1)
+    await turn()
+  }
+  const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('main'), art }, plugins: [{ name: 'p', prepare: ({ kind }, ctx) => leaves(kind, ctx), review: ({ kind }, _, ctx) => leaves(kind, ctx) }] })
+  await runtime.agent('main', { model: 'main', grants: ['model:art'] })
+  await runtime.send('main', 'go')
+  await runtime.idle('main')
+  equal(ends(await runtime.facts()), ['answered'])
+  equal((await runtime.facts()).filter(({ kind }) => kind === 'image').length, 2, 'they never ran')
+  await fails(late(), 'stopped')
+  equal(judgeJournal(await runtime.facts()), [])
+  await runtime.close()
+})
+
+test('a question that comes while an agent is being stopped is answered after it', async () => {
+  let reviewing
+  let first = true
+  const { runtime, facts } = await open({
+    chat: ({ system, messages }) => system === 'child' ? first ? asks('wait') : 'the answer' : messages.at(-1).role === 'tool' ? textOf(messages.at(-1).results[0]) : asks('ask'), spec: { system: 'parent', tools: ['ask'] },
+    tools: [tool('ask', (_, { ask }) => ask('child', 'work').then(({ text }) => text)), tool('wait', never)],
+    plugins: [{ name: 'slow', review: ({ kind, name }) => kind === 'tool' && name === 'wait' ? new Promise(resolve => { reviewing = resolve }) : undefined }],
+  })
+  await runtime.agent('child', { model: 'main', system: 'child', tools: ['wait'], parent: 'main' })
+  await runtime.send('child', 'be busy')
+  await eventually(async () => (await facts()).some(({ name }) => name === 'wait'))
+  const stopped = runtime.stop('child')
+  await eventually(() => reviewing)
+  first = false
+  await runtime.send('main', 'go')
+  await eventually(async () => (await facts()).some(({ type, by }) => type === 'message' && by === 'main'))
+  reviewing()
+  await stopped
+  await runtime.idle('main')
+  equal(textOf(runtime.messages('main').at(-1)), 'the answer')
+})
+
+test('a grant that is gone is gone for an answer from a cache too, and nobody is above themselves', async () => {
+  let answer
+  const { runtime } = await open({ chat: () => 'ok', spec: { grants: ['model:art'] }, plugins: [{ name: 'cache', gate: ({ kind }) => kind === 'image' ? new Promise(resolve => { answer = () => resolve({ answer: { images: [] } }) }) : undefined }] })
+  const asked = fails(runtime.call('main', 'image', { model: 'art' }), 'refused')
+  await eventually(() => answer)
+  await runtime.agent('main', { model: 'main' })
+  answer()
+  await asked
+  await fails(runtime.agent('a', { parent: 'a' }), 'fact')
+  await fails(runtime.agent('', { parent: '' }), 'fact')
+})
+
+test('an outcome that is none is held back, wherever it comes from', async () => {
+  for (const plugin of [
+    { name: 'p', review: ({ kind }) => kind === 'chat' ? { ok: true, value: { message: { parts: {} } } } : undefined },
+    { name: 'p', review: ({ kind }) => kind === 'chat' ? { ok: true, value: { message: { parts: [null], stop: {} } } } : undefined },
+    { name: 'p', gate: ({ kind }) => kind === 'chat' ? { answer: 'a text' } : undefined },
+  ]) {
+    const { runtime, facts } = await open({ chat: () => 'ok', plugins: [plugin] })
+    await runtime.send('main', 'go')
+    await runtime.idle('main')
+    equal(ends(await facts()), ['failed'])
+    equal(judgeJournal(await facts()), [])
+    fold(await facts())
+  }
+  await fails(open({ chat: () => 'ok', maxSteps: 0 }), 'setup')
+})
+
+test('what comes while a turn is ending is answered', async () => {
+  let release
+  const { runtime, facts } = await open({ chat: ({ messages }) => textOf(messages.at(-1)) === 'one' ? 'first' : 'second', plugins: [{ name: 'slow', review: ({ kind }) => kind === 'chat' ? new Promise(resolve => { release = resolve }) : undefined }] })
+  await runtime.send('main', 'one')
+  await eventually(() => release)
+  const idle = runtime.idle('main')
+  release()
+  release = null
+  await runtime.send('main', 'two')
+  await eventually(() => release)
+  release()
+  await idle
+  await runtime.idle('main')
+  equal((await facts()).filter(({ type }) => type === 'taken').length, 2)
+  equal(textOf(runtime.messages('main').at(-1)), 'second')
+  equal(judgeJournal(await facts()), [])
+})
+
 test('the laws of a journal notice each planted mistake', async () => {
   const { runtime, facts } = await open({ chat: inTurn(asks('write'), 'ok'), tools: [tool('write')] })
   await runtime.send('main', 'go')
@@ -376,11 +601,13 @@ test('the laws of a journal notice each planted mistake', async () => {
   equal(judgeJournal(good), [])
   const at = type => good.findIndex(fact => fact.type === type)
   const laws = facts => judgeJournal(facts).map(({ law }) => law)
-  ok(laws(good.toSpliced(at('effect.settled'), 1)).includes('settles-once'))
-  ok(laws(good.toSpliced(at('effect.settled'), 0, good[at('effect.settled')])).includes('settles-once'))
-  ok(laws(good.toSpliced(at('effect.started'), 0, good[at('effect.started')])).includes('runs-once'))
-  ok(laws([...good, good.at(-1)]).includes('turn-ends-once'))
-  ok(laws([...good, { ...good[at('effect.started')], effect: 99 }]).includes('nothing-after-the-end'))
-  ok(laws(good.toSpliced(at('message.taken'), 0, good[at('message.taken')])).includes('messages-are-kept'))
+  ok(laws(good.toSpliced(at('ended'), 1)).includes('ends-once'))
+  ok(laws([...good, good.at(-1)]).includes('ends-once'))
+  const call = good.find(({ kind }) => kind === 'tool')
+  ok(laws([...good, call]).includes('nothing-after-the-end'))
+  ok(laws([...good, call]).includes('one-result-per-call'))
+  ok(laws([...good, good[at('taken')]]).includes('messages-are-kept'))
+  const inside = good.findIndex(({ kind }) => kind === 'tool') + 1
+  ok(laws(good.toSpliced(inside, 0, { ...call, at: 1 })).includes('writes-are-alone'))
   ok(new RigError('a', 'b') instanceof Error)
 })

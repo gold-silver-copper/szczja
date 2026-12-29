@@ -1,5 +1,14 @@
 /** A test runner small enough to run the same in every runtime and in a page. */
-import { canonical } from '../src/bytes.js'
+
+/** JSON with sorted keys, so equal values have equal text. */
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(item => canonical(item === undefined ? null : item)).join(',')}]`
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value).filter(key => value[key] !== undefined).sort()
+    return `{${keys.map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
 
 const tests = []
 export const test = (name, run) => { tests.push({ name, run }) }

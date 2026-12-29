@@ -6,7 +6,7 @@ import { serveInterface } from '../src/app/port.js'
 import { PortPlayer } from '../src/host/browser-audio.js'
 import { browserStore } from '../src/host/browser-store.js'
 import { connect } from '../src/host/rpc.js'
-import { approval, authorized, openai, openRuntime, Player, webSocketLink } from '../src/index.js'
+import { approval, authorized, openai, openRuntime, Player } from '../src/index.js'
 import { sound } from '../src/providers/scripted-call.js'
 import { crew, demo } from './crew.js'
 
@@ -20,19 +20,10 @@ let quiet = 0
 let silent = 0
 const shown = new Map()
 
-function live(token) {
-  const lend = authorized(fetch.bind(globalThis), location.origin, { 'x-rig-token': token })
-  const base = `${location.origin}/x/openai/v1/`
-  return openai({
-    fetch: lend, base, limit: 'max_completion_tokens',
-    async socket(model, { signal }) {
-      const response = await lend(`${base}realtime/client_secrets`, { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: { type: 'realtime', model } }) })
-      if (!response.ok) throw new Error('The provider gave no secret for a call')
-      const { value } = await response.json()
-      return webSocketLink(`wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`, { protocols: ['realtime', `openai-insecure-api-key.${value}`], signal })
-    },
-  })
-}
+const live = token => openai({
+  fetch: authorized(fetch.bind(globalThis), location.origin, { 'x-rig-token': token }),
+  base: `${location.origin}/x/openai/v1/`, limit: 'max_completion_tokens',
+})
 
 // An interface has a port of its own and never this one, so it can neither answer a question here nor ask for a call.
 const page = connect(globalThis, {

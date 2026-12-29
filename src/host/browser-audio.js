@@ -1,5 +1,5 @@
-import { RigError } from '../errors.js'
 import { Player } from '../player.js'
+import { within } from '../time.js'
 
 /**
  * How long after its time a sound comes out, in seconds. Firefox before 164 is not asked: on Linux the
@@ -7,13 +7,6 @@ import { Player } from '../player.js'
  */
 const blocks = /Firefox\/(\d+)/.exec(globalThis.navigator?.userAgent)?.[1] < 164
 const latencyOf = context => (blocks ? 0 : context.outputLatency) || context.baseLatency || 0
-
-/** Starts a context. Where there is no sound device a browser may never say so, and just wait. */
-async function startSound(context, ms = 5000) {
-  let timer
-  const late = new Promise((_, reject) => { timer = setTimeout(reject, ms, new RigError('sound', 'The sound device did not start')) })
-  try { await Promise.race([context.resume(), late]) } finally { clearTimeout(timer) }
-}
 
 /**
  * Opens the microphone and the loudspeaker in a page and gives a port for each, to be used here or
@@ -40,7 +33,8 @@ export async function openSound({ rate = 24000 } = {}) {
     const [plays, speaker] = await node(output, 'rig-speaker', { numberOfInputs: 0, outputChannelCount: [1] })
     input.createMediaStreamSource(media).connect(reads)
     plays.connect(output.destination)
-    await Promise.all([startSound(input), startSound(output)])
+    // Where there is no sound device a browser may never say so, and just wait.
+    await within(5000, Promise.all([input.resume(), output.resume()]), 'The sound device did not start')
     return { mic, speaker, latency: latencyOf(output) * 1000, close }
   } catch (error) { close(); throw error }
 }

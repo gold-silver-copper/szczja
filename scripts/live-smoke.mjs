@@ -11,8 +11,7 @@ import { Artifacts } from '../src/artifacts.js'
 import { callsOf, readArgs, textOf, user } from '../src/content.js'
 import { authorized, bearer } from '../src/http.js'
 import { judgeVoice } from '../src/laws.js'
-import { webSocketLink } from '../src/link.js'
-import { call, generate, stream, talk } from '../src/model.js'
+import { call, generate, stream } from '../src/model.js'
 import { openai } from '../src/providers/openai.js'
 import { memoryStore } from '../src/store.js'
 
@@ -24,17 +23,7 @@ const must = (holds, why) => { if (!holds) throw new Error(why) }
 
 const fetch = authorized(globalThis.fetch, HOME, bearer(key))
 const artifacts = new Artifacts(memoryStore())
-// As a browser would: the key mints a secret that lasts a minute, and only that reaches the socket.
-const socket = async (model, { signal }) => {
-  const response = await fetch(`${HOME}/v1/realtime/client_secrets`, {
-    method: 'POST', signal, headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ expires_after: { anchor: 'created_at', seconds: 60 }, session: { type: 'realtime', model } }),
-  })
-  if (!response.ok) throw new Error(`No voice secret: ${response.status} ${await response.text()}`)
-  const { value } = await response.json()
-  return webSocketLink(`wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`, { protocols: ['realtime', `openai-insecure-api-key.${value}`], signal })
-}
-const ai = openai({ fetch, socket, artifacts })
+const ai = openai({ fetch, artifacts })
 const chat = ai.model('gpt-4o-mini')
 const painter = ai.model(process.env.RIG_LIVE_IMAGE_MODEL ?? 'gpt-image-1-mini')
 const weather = { name: 'get_weather', description: 'The weather in a city right now.', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } }
@@ -105,7 +94,7 @@ const steps = {
   /** The person speaks over a story, asks about the weather, and gets the tool's answer. */
   async voice() {
     const [story, question] = [await say('Please tell me a long story about the sea.'), await say('Stop. What is the weather in Paris right now?')]
-    const session = await talk(ai.model('gpt-realtime-mini'), {
+    const session = await call(ai.model('gpt-realtime-mini'), 'voice', {
       instructions: 'When asked for a story, tell a long one. Answer anything else in one short sentence. For the weather, call get_weather and say what it answers.', tools: [weather],
     })
     const events = []

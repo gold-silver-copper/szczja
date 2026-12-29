@@ -142,18 +142,17 @@ try {
     const opening = indexedDB.open('szczja-simulated')
     opening.onsuccess = () => {
       const values = opening.result.transaction('values', 'readwrite').objectStore('values')
-      const live = values.get('app:live')
-      live.onsuccess = () => {
-        const version = values.get(`app:version:${live.result}`)
-        version.onsuccess = () => {
-          const { 'main.js': main, ...files } = version.result.files
-          values.put({ ...files, 'main.js': main.replace('    view = data.view\n', "    view = data.view\n    while (JSON.stringify(view).includes('FREEZE')) {}\n") }, 'app:draft')
-        }
+      const kept = values.get('app')
+      kept.onsuccess = () => {
+        const app = kept.result
+        const { 'main.js': main, ...files } = app.versions[app.live].files
+        values.put({ ...app, draft: { ...files, 'main.js': main.replace('    view = next\n', "    view = next\n    while (JSON.stringify(view).includes('FREEZE')) {}\n") } }, 'app')
       }
       values.transaction.oncomplete = () => { opening.result.close(); resolve() }
       values.transaction.onerror = reject
     }
   }))
+  await page.reload() // the host reads its versions once, at the start
   await violet('Make it violet again', 2)
   await box.fill('FREEZE')
   await Promise.race([box.press('Enter').catch(() => {}), wait(5000)])
@@ -163,7 +162,7 @@ try {
   must(spawnSync('pkill', ['-9', '-f', home]).status === 0, 'There was no browser to kill')
   await wait(2000)
   const context = await open()
-  await page.locator('#disorder').getByRole('button', { name: 'Go back', exact: true }).click({ timeout: 40000 })
+  await page.locator('#ask').getByRole('button', { name: 'Go back', exact: true }).click({ timeout: 40000 })
   await page.getByText('You went back from').waitFor()
   // Where the worker could still write, the message is in the conversation. Where not, it is given back.
   const said = await page.locator('#said').innerText()
@@ -175,7 +174,7 @@ try {
   done('after an interface froze for good and the browser was killed, one can go back and nothing said is lost')
   await page.reload()
   await live.getByText('You said: Still there?').waitFor()
-  must(!await page.locator('#disorder').isVisible(), 'A page that ended in order was taken for one that did not')
+  must(!await page.locator('#ask').isVisible(), 'A page that ended in order was taken for one that did not')
   done('a page that ended in order asks nothing')
   await context.close()
   await rm(home, { recursive: true, force: true })

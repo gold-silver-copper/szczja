@@ -17,17 +17,8 @@ export async function sha256(bytes) {
   return [...hash].map(byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-/** JSON with sorted keys, so equal values have equal text. */
-export function canonical(value) {
-  if (Array.isArray(value)) return `[${value.map(item => canonical(item === undefined ? null : item)).join(',')}]`
-  if (value && typeof value === 'object') {
-    const keys = Object.keys(value).filter(key => value[key] !== undefined).sort()
-    return `{${keys.map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`
-  }
-  return JSON.stringify(value)
-}
-
-export const digest = value => sha256(new TextEncoder().encode(canonical(value)))
+/** The hash of a value as JSON. Its keys keep their order, so a value that is built the same way has the same. */
+export const digest = value => sha256(new TextEncoder().encode(JSON.stringify(value)))
 
 const MAGIC = [
   ['image/png', 0, [0x89, 0x50, 0x4e, 0x47]],
