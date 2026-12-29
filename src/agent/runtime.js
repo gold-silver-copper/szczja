@@ -493,11 +493,13 @@ export async function openRuntime({
     return [shared, ...own].flat().filter(({ n }) => !(n > newest) && !not.has(n)).sort((a, b) => a.n - b.n)
   }
 
-  try { state = fold((await facts(Infinity)).map(fact => freeze(fact))) } catch (error) { await release(); throw error }
+  let before
+  try { state = fold(before = (await facts(Infinity)).map(fact => freeze(fact))) } catch (error) { await release(); throw error }
   /** What was typed before a crash and no model saw. It is the user's again. */
   const recalled = unseen([...state.agents.values()]).map(textOf)
   given = state.n
   try {
+    if (!before.some(({ type }) => type === 'apart')) await emit('', { type: 'apart' })
     const left = recovery(state).map(fact => ({ fact, name: fact.agent ?? state.open.get(fact.of).agent }))
     // What goes back to the user is recalled last, so it is not lost if something else cannot be written.
     for (const isLast of [false, true]) {
