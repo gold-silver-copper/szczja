@@ -551,7 +551,7 @@ test('a question that comes while an agent is being stopped is answered after it
  * P is over C and C over G. P and C ask G, which answers with every marker it was told since it last
  * answered or failed. `asked` is what it was told for each request, and no request ends before `flow()`.
  */
-async function sharing({ store = memoryStore(), works = false, breaks, markers = { P: ['MARK-P'], C: ['MARK-C'] } } = {}) {
+async function sharing({ store = memoryStore(), plugins, works = false, breaks, markers = { P: ['MARK-P'], C: ['MARK-C'] } } = {}) {
   const asked = []
   const cancel = {}
   let flow
@@ -567,7 +567,7 @@ async function sharing({ store = memoryStore(), works = false, breaks, markers =
     if (works && last.role === 'user') return asks({ name: 'work', args: { name: told.join(' ') } })
     return told.includes(breaks) ? { error: { code: 'provider', message: 'It broke' } } : told.join(' ')
   } })
-  const runtime = await openRuntime({ store, models: { main: provider.model('main') }, tools: [
+  const runtime = await openRuntime({ store, plugins, models: { main: provider.model('main') }, tools: [
     tool('ask', ({ marker }, { ask, agent }) => Promise.race([
       ask('G', marker).then(({ text, artifacts }) => [text, ...artifacts.map(({ name }) => `with ${name}`)].join(' ')),
       new Promise(resolve => { cancel[agent] = () => resolve('cancelled') }),
@@ -695,6 +695,34 @@ test('what was left from before a stop goes with the next question and gets no t
   await runtime.send('P', 'go')
   await over()
   equal(asked, [['MARK-user'], ['MARK-clock', 'MARK-P']])
+})
+
+test('a question taken back after a stop does not start what the stop had left', async () => {
+  let holds = true
+  let reviewed
+  const held = heldStore(({ type, kind, agent }) => holds && reviewed && type === 'began' && kind === 'turn' && agent === 'G')
+  const slow = { name: 'slow', review: ({ kind, agent }) => holds && kind === 'chat' && agent === 'G' ? new Promise(resolve => { reviewed = resolve }) : undefined }
+  const { runtime, asked, cancel, waiting, over } = await sharing({ store: held.store, plugins: [slow] })
+  await runtime.send('G', 'MARK-user')
+  await eventually(() => asked.length === 1)
+  await runtime.send('G', 'MARK-clock', { by: 'clock' })
+  const stopped = runtime.stop('G')
+  await eventually(() => reviewed)
+  await runtime.send('P', 'go')
+  await waiting(2)
+  reviewed()
+  await eventually(() => held.go)
+  holds = false
+  cancel.P()
+  for (let at = 0; at < 5; at++) await turn() // the question is taken back behind what is being written
+  held.go()
+  await stopped
+  await runtime.idle('P')
+  await runtime.idle('G')
+  equal(asked, [['MARK-user']])
+  await waiting(1)
+  await runtime.send('C', 'go')
+  equal(await over(), ['cancelled', 'MARK-clock MARK-C'])
 })
 
 test('a question that fails takes nothing from the other', async () => {

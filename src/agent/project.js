@@ -35,7 +35,7 @@ export function project(agent) {
         return [...entry.message.parts.length ? [entry.message] : [], ...results.length ? [{ role: 'tool', results }] : []]
       }
       case 'ended':
-        return entry.outcome.ok ? [] : [note(`This request did not finish. ${entry.outcome.error.message}`)]
+        return entry.outcome.ok || entry.outcome.error.code === 'recalled' ? [] : [note(`This request did not finish. ${entry.outcome.error.message}`)]
       case 'heard': return [{ role: 'user', parts: [text(entry.text)] }]
       case 'said': return entry.cut && !entry.heard ? [] : [ // what nobody heard was not said
         ...entry.text.trim() ? [{ role: 'assistant', parts: [text(entry.text)], stop: { reason: 'stop' } }] : [],
