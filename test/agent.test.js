@@ -1,4 +1,4 @@
-import { approval, fold, judgeJournal, memory, memoryStore, openRuntime, recovery, RigError, scripted, textOf, verifyJournal } from '../src/index.js'
+import { approval, callsOf, fold, judgeJournal, memory, memoryStore, openRuntime, recovery, RigError, scripted, textOf, verifyJournal } from '../src/index.js'
 import { judge } from '../src/agent/state.js'
 import { equal, eventually, fails, ok, test, turn } from './harness.js'
 
@@ -545,6 +545,202 @@ test('a question that comes while an agent is being stopped is answered after it
   await stopped
   await runtime.idle('main')
   equal(textOf(runtime.messages('main').at(-1)), 'the answer')
+})
+
+/**
+ * P is over C and C over G. P and C ask G, which answers with every marker it was told since it last
+ * answered or failed. `asked` is what it was told for each request, and no request ends before `flow()`.
+ */
+async function sharing({ store = memoryStore(), plugins, works = false, breaks, markers = { P: ['MARK-P'], C: ['MARK-C'] } } = {}) {
+  const asked = []
+  const cancel = {}
+  let flow
+  const opened = new Promise(resolve => { flow = resolve })
+  const isOver = message => message.role === 'assistant' ? !callsOf(message).length : textOf(message).startsWith('[This request did not finish.')
+  const since = messages => messages.slice(messages.findLastIndex(isOver) + 1)
+  const provider = scripted({ async chat({ system, messages }) {
+    const last = messages.at(-1)
+    if (system !== 'G') return last.role === 'tool' ? last.results.map(textOf).join('|') : asks(...markers[system].map(marker => ({ name: 'ask', args: { marker } })))
+    const told = JSON.stringify(since(messages).filter(({ role }) => role === 'user')).match(/MARK-\w+/g) ?? []
+    asked.push(told)
+    await opened
+    if (works && last.role === 'user') return asks({ name: 'work', args: { name: told.join(' ') } })
+    return told.includes(breaks) ? { error: { code: 'provider', message: 'It broke' } } : told.join(' ')
+  } })
+  const runtime = await openRuntime({ store, plugins, models: { main: provider.model('main') }, tools: [
+    tool('ask', ({ marker }, { ask, agent }) => Promise.race([
+      ask('G', marker).then(({ text, artifacts }) => [text, ...artifacts.map(({ name }) => `with ${name}`)].join(' ')),
+      new Promise(resolve => { cancel[agent] = () => resolve('cancelled') }),
+    ]), { writes: false }),
+    tool('work', ({ name }, { artifacts }) => artifacts.put(new TextEncoder().encode(name), { media: 'image/png', name })),
+  ] })
+  await runtime.agent('P', { model: 'main', system: 'P', tools: ['ask'] })
+  await runtime.agent('C', { model: 'main', system: 'C', tools: ['ask'], parent: 'P' })
+  await runtime.agent('G', { model: 'main', system: 'G', tools: ['work'], parent: 'C' })
+  const waiting = count => eventually(() => runtime.view().agents.find(({ name }) => name === 'G').waiting.length === count, `there were never ${count} waiting`)
+  const answers = () => ['P', 'C'].map(name => textOf(runtime.messages(name).at(-1)))
+  return {
+    runtime, asked, cancel, flow, waiting, answers,
+    /** `first` asks and is being answered, then `second` asks and waits. */
+    async both(first, second) {
+      await runtime.send(first, 'go')
+      await eventually(() => asked.length === 1)
+      await runtime.send(second, 'go')
+      await waiting(1)
+    },
+    async over() {
+      flow()
+      for (const name of ['P', 'C', 'G']) await runtime.idle(name)
+      const facts = await runtime.facts()
+      equal(judgeJournal(facts), [])
+      equal(await verifyJournal(facts, [tool('ask'), tool('work')]), [])
+      crashEverywhere(facts)
+      return answers()
+    },
+  }
+}
+
+test('who asks an agent that answers someone else gets its own answer', async () => {
+  for (const [first, second] of [['P', 'C'], ['C', 'P']]) {
+    const { both, over } = await sharing()
+    await both(first, second)
+    equal(await over(), ['MARK-P', 'MARK-C'])
+  }
+})
+
+test('who asks an agent whose tools run for someone else gets its own answer and pictures', async () => {
+  for (const [first, second] of [['P', 'C'], ['C', 'P']]) {
+    const { both, over } = await sharing({ works: true })
+    await both(first, second)
+    equal(await over(), ['MARK-P with MARK-P', 'MARK-C with MARK-C'])
+  }
+})
+
+test('questions that waited together are answered one by one', async () => {
+  const { runtime, asked, waiting, over } = await sharing()
+  await runtime.send('G', 'MARK-user')
+  await eventually(() => asked.length === 1)
+  await runtime.send('P', 'go')
+  await waiting(1)
+  await runtime.send('C', 'go')
+  await waiting(2)
+  equal(await over(), ['MARK-P', 'MARK-C'])
+  equal(asked, [['MARK-user'], ['MARK-P'], ['MARK-C']])
+})
+
+test('an agent that asks two things at once gets an answer to each', async () => {
+  const { runtime, over } = await sharing({ markers: { P: ['MARK-one', 'MARK-two'], C: ['MARK-C'] } })
+  await runtime.send('P', 'go')
+  await eventually(async () => (await runtime.facts()).filter(({ type, by }) => type === 'message' && by === 'P').length === 2)
+  equal((await over())[0], 'MARK-one|MARK-two')
+})
+
+test('what a user says to an agent while it answers is not what the one who asked gets', async () => {
+  const { runtime, asked, waiting, over } = await sharing()
+  await runtime.send('P', 'go')
+  await eventually(() => asked.length === 1)
+  await runtime.send('G', 'MARK-user')
+  await waiting(1)
+  equal((await over())[0], 'MARK-P')
+  equal(asked, [['MARK-P'], ['MARK-user']])
+})
+
+test('one who asked and gave up takes nothing from the other', async () => {
+  { // while it waits: the agent never hears of it
+    const { runtime, both, cancel, waiting, asked, over } = await sharing()
+    await both('P', 'C')
+    cancel.C()
+    await runtime.idle('C')
+    await waiting(0)
+    equal(await over(), ['MARK-P', 'cancelled'])
+    equal(asked, [['MARK-P']])
+  }
+  { // while it is being answered: that answer goes to nobody
+    const { runtime, both, cancel, over } = await sharing()
+    await both('P', 'C')
+    cancel.P()
+    await runtime.idle('P')
+    equal(await over(), ['cancelled', 'MARK-C'])
+  }
+})
+
+test('a question taken back while its turn is being written down is not put to the model', async () => {
+  let holds = false
+  const held = heldStore(({ type, kind, agent }) => holds && type === 'began' && kind === 'turn' && agent === 'G')
+  const { runtime, asked, cancel, flow, waiting, over } = await sharing({ store: held.store })
+  await runtime.send('G', 'MARK-user')
+  await eventually(() => asked.length === 1)
+  await runtime.send('P', 'go')
+  await waiting(1)
+  holds = true
+  flow()
+  await eventually(() => held.go)
+  holds = false
+  cancel.P()
+  for (let at = 0; at < 5; at++) await turn() // the question is taken back behind what is being written
+  held.go()
+  await runtime.idle('P')
+  await runtime.idle('G')
+  equal(asked, [['MARK-user']])
+  await runtime.send('C', 'go')
+  equal(await over(), ['cancelled', 'MARK-C'])
+})
+
+test('what was left from before a stop goes with the next question and gets no turn of its own', async () => {
+  const { runtime, asked, over } = await sharing()
+  await runtime.send('G', 'MARK-user')
+  await eventually(() => asked.length === 1)
+  await runtime.send('G', 'MARK-clock', { by: 'clock' })
+  await runtime.stop('G')
+  await runtime.send('P', 'go')
+  await over()
+  equal(asked, [['MARK-user'], ['MARK-clock', 'MARK-P']])
+})
+
+test('a question taken back after a stop does not start what the stop had left', async () => {
+  let holds = true
+  let reviewed
+  const held = heldStore(({ type, kind, agent }) => holds && reviewed && type === 'began' && kind === 'turn' && agent === 'G')
+  const slow = { name: 'slow', review: ({ kind, agent }) => holds && kind === 'chat' && agent === 'G' ? new Promise(resolve => { reviewed = resolve }) : undefined }
+  const { runtime, asked, cancel, waiting, over } = await sharing({ store: held.store, plugins: [slow] })
+  await runtime.send('G', 'MARK-user')
+  await eventually(() => asked.length === 1)
+  await runtime.send('G', 'MARK-clock', { by: 'clock' })
+  const stopped = runtime.stop('G')
+  await eventually(() => reviewed)
+  await runtime.send('P', 'go')
+  await waiting(2)
+  reviewed()
+  await eventually(() => held.go)
+  holds = false
+  cancel.P()
+  for (let at = 0; at < 5; at++) await turn() // the question is taken back behind what is being written
+  held.go()
+  await stopped
+  await runtime.idle('P')
+  await runtime.idle('G')
+  equal(asked, [['MARK-user']])
+  await waiting(1)
+  await runtime.send('C', 'go')
+  equal(await over(), ['cancelled', 'MARK-clock MARK-C'])
+})
+
+test('a question that fails takes nothing from the other', async () => {
+  const { both, over } = await sharing({ works: true, breaks: 'MARK-P' })
+  await both('P', 'C')
+  const [failed, answered] = await over()
+  ok(failed.includes('G gave no answer') && !failed.includes('MARK'), failed)
+  equal(answered, 'MARK-C with MARK-C')
+})
+
+test('a stop of one who asked stops the agent below it, and the other is told so', async () => {
+  for (const [first, second] of [['P', 'C'], ['C', 'P']]) {
+    const { runtime, both, over } = await sharing()
+    await both(first, second)
+    await runtime.stop('C')
+    const [told] = await over()
+    ok(told.includes('G gave no answer') && !told.includes('MARK'), told)
+  }
 })
 
 test('a grant that is gone is gone for an answer from a cache too, and nobody is above themselves', async () => {
