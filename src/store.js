@@ -3,7 +3,7 @@ import { RigError } from './errors.js'
 /**
  * The one storage capability. Every runtime adapter implements it:
  *
- *   get(key) -> value | undefined     set(key, value)     delete(key)
+ *   get(key) -> value | undefined     set(key, value)
  *   append(log, record)               read(log) -> records in order
  *   lock(name) -> release function; throws `busy` if someone else holds it
  *
@@ -17,7 +17,6 @@ export function memoryStore() {
   return {
     async get(key) { return values.has(key) ? structuredClone(values.get(key)) : undefined },
     async set(key, value) { values.set(key, structuredClone(value)) },
-    async delete(key) { values.delete(key) },
     async append(log, record) {
       if (!logs.has(log)) logs.set(log, [])
       logs.get(log).push(JSON.stringify(record))

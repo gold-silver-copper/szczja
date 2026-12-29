@@ -2,10 +2,10 @@
 // the interface in a frame that can reach neither. The agents and calls are in `worker.js`.
 import { supervise } from '../src/app/supervisor.js'
 import { frameStage } from '../src/app/frame-stage.js'
-import { oneByOne } from '../src/clock.js'
 import { openSound } from '../src/host/browser-audio.js'
 import { browserStore } from '../src/host/browser-store.js'
 import { connect } from '../src/host/rpc.js'
+import { oneByOne } from '../src/time.js'
 
 const $ = id => document.getElementById(id)
 /**

@@ -1,11 +1,11 @@
 import { Artifacts } from '../artifacts.js'
 import { digest } from '../bytes.js'
-import { oneByOne, systemClock, until } from '../clock.js'
 import { callsOf, part, Partial, parts, readArgs, textOf } from '../content.js'
 import { report, RigError, stopped } from '../errors.js'
 import { worthRetrying } from '../http.js'
 import { call, stream } from '../model.js'
 import { outlet } from '../outlet.js'
+import { oneByOne, sleep, until, within } from '../time.js'
 import { project, requestOf, resultParts } from './project.js'
 import { agentOf, answerTo, fold, isBelow, isGranted, judge, judgeOutcome, openOf, recall, recovery, unseen, wakes } from './state.js'
 
@@ -31,7 +31,7 @@ const schemas = tools => tools.map(({ name, description, parameters }) => ({ nam
  */
 export async function openRuntime({
   store, session = 'main', models, tools = [], plugins = [], capabilities = {},
-  clock = systemClock, artifacts = new Artifacts(store), maxSteps = 50,
+  artifacts = new Artifacts(store), maxSteps = 50,
 }) {
   const named = new Map(tools.map(tool => [tool.name, tool]))
   if (named.size < tools.length) throw new RigError('setup', 'Two tools have the same name')
@@ -58,7 +58,7 @@ export async function openRuntime({
   // --- the journal
 
   async function write(made) {
-    const fact = freeze(plain({ ...made, time: clock.now() }))
+    const fact = freeze(plain({ ...made, time: Date.now() }))
     const count = judge(state, fact)
     try { await store.append(journal, fact) } catch (error) {
       // Nobody knows whether it was written, so nothing may follow it. A restart reads the truth.
@@ -152,12 +152,13 @@ export async function openRuntime({
       saved, savedKeys, save,
       call: (kind, request) => operation(scope, kind, request),
     }
-    const lack = state => {
+    /** What the kernel itself refuses, now. */
+    const judged = state => {
       const missing = needs.filter(grant => !isGranted(state, agent, grant))
-      return missing.length ? `${agent} is not granted ${missing.join(', ')}.` : undefined
+      const why = refuse ?? (missing.length ? `${agent} is not granted ${missing.join(', ')}.` : undefined)
+      return why && refused(why)
     }
-    const no = refuse ?? lack(state)
-    let decided = no && refused(no)
+    let decided = judged(state)
     let by = 'kernel'
     input = freeze(plain(input))
     // All prepare before any decides, and nobody else holds what they made, so what a gate allowed is what runs.
@@ -169,9 +170,7 @@ export async function openRuntime({
         if (hook === 'prepare') input = freeze(plain({ ...input, ...said, ...said?.context && { context: [...input.context ?? [], ...said.context.map(part)] } }))
         else if (said?.refuse !== undefined) decided = refused(String(said.refuse))
         else if (said?.answer !== undefined) {
-          const outcome = { ok: true, value: about.kind === 'tool' ? parts(said.answer) : said.answer }
-          judgeOutcome(about.kind, outcome)
-          decided = outcome
+          decided = judgeOutcome(about.kind, { ok: true, value: about.kind === 'tool' ? parts(said.answer) : said.answer })
         }
       } catch (error) {
         signal.throwIfAborted()
@@ -182,8 +181,7 @@ export async function openRuntime({
     // It counts as begun once that is written down, so a crash can never hide that it ran.
     const [began] = await emit(async state => {
       signal.throwIfAborted()
-      const late = !decided && lack(state) // a gate may have taken long
-      if (late) return { type: 'began', ...about, input, by: 'kernel', outcome: refused(late) }
+      if (!decided && (decided = judged(state))) by = 'kernel' // a gate may have taken long
       return { type: 'began', ...about, input, ...decided ? { by, outcome: decided } : await seal?.(input) }
     })
     if (began.outcome) return began
@@ -191,21 +189,14 @@ export async function openRuntime({
     let outcome = await run(began, signal, scope => work(began.input, scope), salvage)
     for (const plugin of plugins) {
       if (!plugin.review) continue
-      const late = new AbortController()
       try {
-        const next = await Promise.race([
-          plugin.review(freeze(plain({ ...began, type: undefined })), freeze(plain(outcome)), context),
-          clock.sleep(REVIEW_MS, late.signal).then(() => { throw new Error('it took too long') }),
-        ])
-        if (next) {
-          judgeOutcome(about.kind, next)
-          outcome = plain(next)
-        }
+        const next = await within(REVIEW_MS, plugin.review(freeze(plain({ ...began, type: undefined })), freeze(plain(outcome)), context), 'The review took too long')
+        if (next) outcome = judgeOutcome(about.kind, plain(next))
       } catch (error) {
         // What could not be reviewed is not shown to anyone, not even what it was.
         outcome = { ok: false, ran: outcome.ok ? 'yes' : outcome.ran, error: { code: 'review', message: `The result was held back: ${plugin.name} could not review it.` } }
         console.error(error)
-      } finally { late.abort(stopped('the review is over')) }
+      }
     }
     await emit({ type: 'ended', of: began.n, outcome })
     return { ...began, outcome }
@@ -279,7 +270,7 @@ export async function openRuntime({
       const { error } = span.outcome
       // What it said is out, so asking again would say it twice.
       if (partial.parts.length || attempt >= 2 || !worthRetrying(error)) throw new RigError(error.code, error.message, error)
-      await clock.sleep(error.retryAfter ?? 1000 * 2 ** attempt, scope.signal)
+      await sleep(error.retryAfter ?? 1000 * 2 ** attempt, scope.signal)
     }
   }
 
@@ -373,7 +364,7 @@ export async function openRuntime({
     try {
       const session = await call(modelOf(spec.voice), 'voice', {
         ...setup, instructions: spec.system, history: project({ log }), tools: schemas(spec.tools.map(name => named.get(name))),
-      }, { player, clock, artifacts, signal: AbortSignal.any([end.signal, ...signal ? [signal] : []]) })
+      }, { player, artifacts, signal: AbortSignal.any([end.signal, ...signal ? [signal] : []]) })
       const [{ n }] = await emit(() => {
         enter()
         end.signal.throwIfAborted()

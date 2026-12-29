@@ -21,14 +21,16 @@ import { RigError } from '../errors.js'
  */
 export const newState = () => ({ n: 0, agents: new Map(), open: new Map(), saved: new Map() })
 
-/** Throws unless `outcome` can be that of a span of this kind, whoever made it. */
-export function judgeOutcome(kind, { ok, value, error } = {}) {
+const must = (holds, why) => { if (!holds) throw new RigError('fact', why) }
+
+/** Returns `outcome`, or throws unless a span of this kind can have it, whoever made it. */
+export function judgeOutcome(kind, outcome) {
+  const { ok, value, error } = outcome
   must(ok === true || (ok === false && typeof error?.message === 'string'), 'That is no outcome')
   if (ok && kind === 'tool') must(Array.isArray(value), 'A tool gives parts')
   if (kind === 'chat' && (ok || value)) must(Array.isArray(value?.message?.parts), 'A model gives a message')
+  return outcome
 }
-
-const must = (holds, why) => { if (!holds) throw new RigError('fact', why) }
 
 export function agentOf(state, name) {
   const agent = state.agents.get(name)

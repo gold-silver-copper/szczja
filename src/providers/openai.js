@@ -14,14 +14,23 @@ const HOME = 'https://api.openai.com/v1/'
  * OpenAI, and any server that speaks its chat format: pass `base` for Ollama, llama.cpp and others.
  *
  * `fetch` must already carry the credential (see `authorized`). A voice session is opened at `calls`
- * with a secret for that session alone, which `fetch` asks for. `limit` is the server's name for `maxTokens`. `extra` in any request is merged over what is built
- * here, so a parameter this file does not know can still be sent.
+ * with a secret for that session alone, which `fetch` asks for. `limit` is the server's name for
+ * `maxTokens`. `extra` in any request is merged over what is built here, so a parameter this file does
+ * not know can still be sent.
  */
 export function openai({ fetch, WebSocket, calls = 'wss://api.openai.com/v1/realtime', base = HOME, id = 'openai', artifacts, limit = base === HOME ? 'max_completion_tokens' : 'max_tokens' } = {}) {
   const at = path => new URL(path, base.endsWith('/') ? base : `${base}/`).href
   const send = (path, body, { signal }) => {
     if (!fetch) throw new RigError('unsupported', `${id} was given no fetch`)
     return post(fetch, at(path), body, { signal })
+  }
+  const ask = async (...request) => (await send(...request)).json()
+  /** `files` are [field, artifact]. */
+  const formOf = async (fields, files, { artifacts }) => {
+    const form = new FormData()
+    for (const [name, value] of Object.entries(fields)) form.append(name, String(value))
+    for (const [name, ref] of files) form.append(name, new Blob([await artifacts.bytes(ref)], { type: ref.media }), fileName(ref))
+    return form
   }
 
   return defineProvider({
@@ -34,16 +43,11 @@ export function openai({ fetch, WebSocket, calls = 'wss://api.openai.com/v1/real
 
       /** `{ prompt, images?, mask?, size?, count? }`. With `images` it edits them. */
       async image({ model, prompt, images = [], mask, size, count, extra }, context) {
-        let response
-        if (images.length || mask) {
-          const form = new FormData()
-          const fields = { model, prompt, ...size && { size }, ...count && { n: count }, ...extra }
-          for (const [name, value] of Object.entries(fields)) form.append(name, String(value))
-          for (const ref of images) form.append('image[]', new Blob([await context.artifacts.bytes(ref)], { type: ref.media }), fileName(ref))
-          if (mask) form.append('mask', new Blob([await context.artifacts.bytes(mask)], { type: mask.media }), fileName(mask))
-          response = await send('images/edits', form, context)
-        } else response = await send('images/generations', { model, prompt, ...size && { size }, ...count && { n: count }, ...extra }, context)
-        const { data = [], output_format, usage } = await response.json()
+        const fields = { model, prompt, ...size && { size }, ...count && { n: count }, ...extra }
+        const files = [...images.map(ref => ['image[]', ref]), ...mask ? [['mask', mask]] : []]
+        const { data = [], output_format, usage } = files.length
+          ? await ask('images/edits', await formOf(fields, files, context), context)
+          : await ask('images/generations', fields, context)
         const from = images.map(({ id }) => id)
         const made = []
         for (const { b64_json } of data) {
@@ -56,7 +60,7 @@ export function openai({ fetch, WebSocket, calls = 'wss://api.openai.com/v1/real
 
       /** `{ input: [text], dimensions? }` to `{ vectors }`, in the order of `input`. */
       async embed({ model, input, dimensions, extra }, context) {
-        const { data = [], usage } = await (await send('embeddings', { model, input, ...dimensions && { dimensions }, ...extra }, context)).json()
+        const { data = [], usage } = await ask('embeddings', { model, input, ...dimensions && { dimensions }, ...extra }, context)
         const vectors = []
         for (const { index, embedding } of data) vectors[index] = embedding
         if (vectors.length !== input.length || vectors.includes(undefined)) throw new RigError('response', `${input.length} texts were sent and ${data.length} vectors came back`)
@@ -72,16 +76,14 @@ export function openai({ fetch, WebSocket, calls = 'wss://api.openai.com/v1/real
 
       /** `{ audio, language? }` to `{ text }`. */
       async transcribe({ model, audio, language, extra }, context) {
-        const form = new FormData()
-        for (const [name, value] of Object.entries({ model, ...language && { language }, ...extra })) form.append(name, String(value))
-        form.append('file', new Blob([await context.artifacts.bytes(audio)], { type: audio.media }), fileName(audio))
-        const { text, usage } = await (await send('audio/transcriptions', form, context)).json()
+        const form = await formOf({ model, ...language && { language }, ...extra }, [['file', audio]], context)
+        const { text, usage } = await ask('audio/transcriptions', form, context)
         return { text, usage }
       },
 
       async voice(setup, context) {
         const { model } = setup
-        const { value } = await (await send('realtime/client_secrets', { session: { type: 'realtime', model } }, context)).json()
+        const { value } = await ask('realtime/client_secrets', { session: { type: 'realtime', model } }, context)
         const link = await webSocketLink(`${calls}?model=${encodeURIComponent(model)}`, { protocols: ['realtime', `openai-insecure-api-key.${value}`], signal: context.signal, WebSocket })
         return openVoice({ ...context, setup, wire: realtime(), link })
       },

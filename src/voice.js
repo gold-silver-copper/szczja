@@ -1,6 +1,5 @@
 import { RigError } from './errors.js'
 import { Player } from './player.js'
-import { systemClock } from './clock.js'
 import { outlet } from './outlet.js'
 
 /**
@@ -249,8 +248,8 @@ const BACKLOG = 256 * 1024
  *   ready    resolves when the call can be spoken to, rejects if it ends before
  *   closed   resolves with why the call ended
  */
-export function openVoice({ wire, link, setup, player, clock = systemClock, signal }) {
-  const core = new VoiceCore({ wire, setup, player: player ?? new Player(clock.now) })
+export function openVoice({ wire, link, setup, player = new Player(() => performance.now()), signal }) {
+  const core = new VoiceCore({ wire, setup, player })
   const { tell, listen } = outlet({ hold: true })
   const ready = Promise.withResolvers()
   const closed = Promise.withResolvers()

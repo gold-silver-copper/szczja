@@ -1,10 +1,10 @@
 import { canonical } from '../bytes.js'
-import { oneByOne, systemClock, until } from '../clock.js'
 import { RigError } from '../errors.js'
 import { call } from '../model.js'
 import { openRuntime } from '../agent/runtime.js'
 import { scripted } from '../providers/scripted.js'
 import { memoryStore } from '../store.js'
+import { oneByOne, sleep, within } from '../time.js'
 import { serveInterface } from './port.js'
 
 const ENTRY = 'main.js'
@@ -28,12 +28,12 @@ const NAME = /^[\w-]+(\/[\w-]+)*\.(js|css|json|svg|md)$/
  * before, whether to leave the live one out. A page that froze looks like one that crashed, so only the
  * user can tell.
  */
-export async function supervise({ store, stage, seed, serve, goBack, clock = systemClock, startMs = 8000, answerMs = 4000 }) {
+export async function supervise({ store, stage, seed, serve, goBack, startMs = 8000, answerMs = 4000 }) {
   /**
    * All there is to keep, written as one. A version is { note, time, files, parent } and known by its
    * place. `draft` is null while it is the live version, and `trial` names a change that is being tested.
    */
-  let app = await store.get('app') ?? { versions: [{ note: 'Original', time: clock.now(), files: seed, parent: null }], live: 0, draft: null, trial: null }
+  let app = await store.get('app') ?? { versions: [{ note: 'Original', time: Date.now(), files: seed, parent: null }], live: 0, draft: null, trial: null }
   const save = async change => {
     const next = { ...app, ...change }
     await store.set('app', next)
@@ -50,18 +50,14 @@ export async function supervise({ store, stage, seed, serve, goBack, clock = sys
     if (typeof files[ENTRY] !== 'string') throw new RigError('app', `${ENTRY} is missing`)
     const { port1, port2 } = new MessageChannel()
     const detach = serve(port1)
-    const late = new AbortController()
     let opened
     const close = () => { opened?.close(); detach() }
     try {
       opened = await stage.open({ files, port: port2, live })
-      const problem = await Promise.race([
-        opened.ready, opened.failed,
-        clock.sleep(startMs, late.signal).then(() => `It was not ready within ${startMs / 1000} seconds`),
-      ])
+      const problem = await within(startMs, Promise.race([opened.ready, opened.failed]), `It was not ready within ${startMs / 1000} seconds`)
       if (problem) throw new RigError('app', problem)
       return { ...opened, close }
-    } catch (error) { close(); throw error } finally { late.abort() }
+    } catch (error) { close(); throw error }
   }
 
   /** Starts `files` beside what runs and puts them in its place. */
@@ -76,7 +72,7 @@ export async function supervise({ store, stage, seed, serve, goBack, clock = sys
   async function rehearse(files) {
     const word = `rehearsal-${crypto.randomUUID().slice(0, 8)}`
     const typed = `typed-${crypto.randomUUID().slice(0, 8)}`
-    const inTime = answer => until(AbortSignal.timeout(answerMs), answer) // a frozen version never answers
+    const inTime = answer => within(answerMs, answer, 'the page did not answer') // as when it froze
     let arrived = false
     const provider = scripted({ chat({ messages }) { arrived ||= JSON.stringify(messages.at(-1)).includes(typed); return `Yes: ${word}` } })
     const runtime = await openRuntime({ store: memoryStore(), models: { main: provider.model('rehearsal') } })
@@ -92,7 +88,7 @@ export async function supervise({ store, stage, seed, serve, goBack, clock = sys
       let failure
       trial.failed.then(problem => { failure = problem })
       if (!await inTime(trial.type(typed))) throw new Error('there was no text box to type a message in')
-      for (const end = clock.now() + answerMs; clock.now() < end; await clock.sleep(30)) {
+      for (const end = Date.now() + answerMs; Date.now() < end; await sleep(30)) {
         if (failure) throw new Error(failure)
         // The word was on the page before, so the new answer is told by its count.
         if ((await inTime(trial.text())).split(word).length > 2 && arrived) return
@@ -138,7 +134,7 @@ export async function supervise({ store, stage, seed, serve, goBack, clock = sys
     apply: note => alone(async () => {
       const files = draft()
       if (canonical(files) === canonical(app.versions[app.live].files)) throw new RigError('app', 'Nothing has changed')
-      const version = { note: String(note || 'Untitled change').slice(0, 120), time: clock.now(), files, parent: app.live }
+      const version = { note: String(note || 'Untitled change').slice(0, 120), time: Date.now(), files, parent: app.live }
       await save({ trial: version.note })
       try {
         await rehearse(files)

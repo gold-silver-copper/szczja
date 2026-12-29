@@ -1,5 +1,4 @@
 export { Artifacts } from './artifacts.js'
-export { systemClock } from './clock.js'
 export { assistant, callsOf, part, readArgs, text, textOf, user } from './content.js'
 export { RigError } from './errors.js'
 export { authorized, bearer } from './http.js'

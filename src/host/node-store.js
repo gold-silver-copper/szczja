@@ -45,7 +45,6 @@ export async function directoryStore(folder) {
       await rename(next, file)
       await seal()
     },
-    async delete(key) { await rm(path('value', key), { force: true }) },
 
     read: load,
     async append(log, record) {

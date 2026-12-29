@@ -23,8 +23,7 @@ test('a folder keeps values, bytes and a journal', () => inFolder(async folder =
   equal(await next.get('../a'), { b: 'é' })
   equal([...await next.get('bytes')], [0, 1, 255])
   equal(await next.read('log'), [{ n: 1 }])
-  await next.delete('../a')
-  equal(await next.get('../a'), undefined)
+  equal(await next.get('nothing'), undefined)
 }))
 
 test('a line that a crash cut short is set aside, and a second writer is noticed', () => inFolder(async folder => {

@@ -1,14 +1,3 @@
-/** Time as a capability: everything that waits or stamps takes one of these. */
-export const systemClock = {
-  now: () => Date.now(),
-  sleep: (ms, signal) => new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason)
-    const timer = setTimeout(() => { signal?.removeEventListener('abort', cut); resolve() }, ms)
-    const cut = () => { clearTimeout(timer); reject(signal.reason) }
-    signal?.addEventListener('abort', cut, { once: true })
-  }),
-}
-
 /** `work`, or a rejection as soon as `signal` aborts. The work itself may go on. */
 export async function until(signal, work) {
   if (!signal) return work
@@ -17,6 +6,19 @@ export async function until(signal, work) {
   if (signal.aborted) cut()
   else signal.addEventListener('abort', cut, { once: true })
   try { return await Promise.race([promise, work]) } finally { signal.removeEventListener('abort', cut) }
+}
+
+/** `work`, or an error that says `why` once it took `ms`. The work itself may go on. */
+export async function within(ms, work, why) {
+  const { promise, reject } = Promise.withResolvers()
+  const timer = setTimeout(reject, ms, new Error(why))
+  try { return await Promise.race([promise, work]) } finally { clearTimeout(timer) }
+}
+
+export async function sleep(ms, signal) {
+  const { promise, resolve } = Promise.withResolvers()
+  const timer = setTimeout(resolve, ms)
+  try { await until(signal, promise) } finally { clearTimeout(timer) }
 }
 
 /** Returns a function that runs what it is given one after the other, whatever became of the one before. */
