@@ -4,7 +4,7 @@ import { Supervisor, interfaceTools } from '../src/app/supervisor.js'
 import { frameStage } from '../src/app/frame-stage.js'
 import { serveInterface } from '../src/app/port.js'
 import { browserStore } from '../src/host/browser-store.js'
-import { microphone, SpeakerPlayer } from '../src/host/browser-audio.js'
+import { microphone, SpeakerPlayer, startSound } from '../src/host/browser-audio.js'
 import { approval, authorized, openai, openRuntime, Player, webSocketLink } from '../src/index.js'
 import { sound } from '../src/providers/scripted-call.js'
 import { crew, demo } from './crew.js'
@@ -81,10 +81,11 @@ async function talk(runtime) {
   const context = new AudioContext()
   let quiet
   try {
+    await startSound(context) // before the call, which costs money
     const session = await runtime.talk('lead', { player: new SpeakerPlayer(context) })
     quiet = await microphone(bytes => session.mic(bytes)).catch(error => { session.close('there is no microphone'); throw error })
     await shown(session)
-  } finally { quiet?.(); await context.close() }
+  } finally { quiet?.(); context.close().catch(() => {}) }
 }
 
 /** No microphone and no loudspeaker: "Speak" plays a person who talks for a second. */

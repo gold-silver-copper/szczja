@@ -1,4 +1,12 @@
+import { RigError } from '../errors.js'
 import { Player } from '../player.js'
+
+/** Starts a context. Where there is no sound device a browser may never say so, and just wait. */
+export async function startSound(context, ms = 5000) {
+  let timer
+  const late = new Promise((_, reject) => { timer = setTimeout(reject, ms, new RigError('sound', 'The sound device did not start')) })
+  try { await Promise.race([context.resume(), late]) } finally { clearTimeout(timer) }
+}
 
 /** Plays a call through an `AudioContext`. Its clock is the device's, so `heard` is what came out. */
 export class SpeakerPlayer extends Player {
@@ -25,14 +33,14 @@ export async function microphone(use, { rate = 24000 } = {}) {
   const context = new AudioContext() // at the device's rate: not every browser takes a microphone at another
   const stop = () => {
     for (const track of media.getTracks()) track.stop()
-    return context.close()
+    context.close().catch(() => {}) // one that never started may never close
   }
   try {
     await context.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url))
     const worklet = new AudioWorkletNode(context, 'rig-mic', { numberOfOutputs: 0, processorOptions: { rate } })
     worklet.port.onmessage = ({ data }) => use(new Uint8Array(data))
     context.createMediaStreamSource(media).connect(worklet)
-    await context.resume()
+    await startSound(context)
     return stop
-  } catch (error) { await stop(); throw error }
+  } catch (error) { stop(); throw error }
 }

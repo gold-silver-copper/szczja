@@ -12,6 +12,10 @@ const browser = await playwright[name].launch({
 }[name])
 const must = (holds, why) => { if (!holds) throw new Error(why) }
 let page
+// Some waits of a browser have no limit of their own. This one says after what it stopped.
+let last = 'the start'
+const done = what => { last = what; console.log(`ok   ${what}`) }
+const watchdog = setTimeout(() => { console.error(`Stuck after: ${last}`); process.exit(1) }, 180000)
 try {
   page = await browser.newPage()
   page.on('console', message => console.log(`  ${message.text()}`))
@@ -19,25 +23,26 @@ try {
   await page.goto(`${origin}/test/index.html`)
   await page.waitForFunction(() => globalThis.result, null, { timeout: 120000 })
   must((await page.evaluate(() => globalThis.result.failed)) === 0, 'The tests failed in the page')
+  done('the tests pass in the page')
 
   if (name !== 'webkit') {
     const { bytes, pieces, loud, heard } = await page.evaluate(async () => {
-      const { microphone, SpeakerPlayer } = await import('/src/host/browser-audio.js')
+      const { microphone, SpeakerPlayer, startSound } = await import('/src/host/browser-audio.js')
       const { PCM_24K } = await import('/src/providers/openai-realtime.js')
       const got = []
       const stop = await microphone(piece => got.push(piece))
       const context = new AudioContext()
-      await context.resume()
+      await startSound(context)
       const player = new SpeakerPlayer(context)
       for (const reply of [1, 2]) player.play({ reply, ms: 1000, data: new Uint8Array(48000), format: PCM_24K })
       await new Promise(resolve => setTimeout(resolve, 1500))
       const heard = [player.stop(1), player.stop(2)]
-      await stop()
+      stop()
       return { bytes: got[0]?.length, pieces: got.length, heard, loud: got.some(piece => new Int16Array(piece.buffer).some(sample => Math.abs(sample) > 100)) }
     })
     must(bytes === 4800 && pieces >= 5 && pieces <= 20 && loud, `The microphone gave ${pieces} pieces of ${bytes} bytes, ${loud ? 'loud' : 'silent'}`)
     must(heard[0] === 1000 && heard[1] > 50 && heard[1] < 1000, `The player says ${heard} ms were heard`)
-    console.log('ok   a fake microphone is read and a loudspeaker says what it played')
+    done('a fake microphone is read and a loudspeaker says what it played')
   }
 
   await page.goto(`${origin}/app/index.html`)
@@ -47,7 +52,7 @@ try {
   await box.press('Enter')
   await live.locator('img').first().waitFor()
   must(await live.locator('img').first().evaluate(async image => { await image.decode(); return image.naturalWidth === 48 }), 'The picture is not shown')
-  console.log('ok   a picture is painted and shown')
+  done('a picture is painted and shown')
 
   const inside = page.frames().find(frame => frame.url().endsWith('/frame.html'))
   const reach = await inside.evaluate(async origin => {
@@ -65,7 +70,7 @@ try {
   console.log(`     ${JSON.stringify(reach)}`)
   delete reach['peer of another frame'] // a known gap, see DESIGN.md: only told here
   must(Object.values(reach).every(value => value === 'closed'), `The frame reached out: ${JSON.stringify(reach)}`)
-  console.log('ok   the interface reaches neither page, storage nor network')
+  done('the interface reaches neither page, storage nor network')
 
   // A new interface during a call, by the agent, after the host asked.
   await page.locator('#talk').click()
@@ -89,20 +94,20 @@ try {
   await page.locator('#talk').waitFor()
   await mkdir('shots', { recursive: true })
   await page.screenshot({ path: `shots/${name}.png` })
-  console.log('ok   the agent replaced its interface during a call, which went on in the new one')
+  done('the agent replaced its interface during a call, which went on in the new one')
 
   await page.evaluate(() => { document.querySelector('#stage iframe').contentWindow.location = 'https://example.com/' }).catch(() => {})
   await page.waitForTimeout(1000)
   must(!page.frames().some(frame => frame.url().startsWith('https://example.com')), 'The frame left for another site')
-  console.log('ok   the frame cannot leave for another site')
+  done('the frame cannot leave for another site')
 
   await page.reload()
   await live.locator('img').first().waitFor()
   await live.getByText('The page is violet now.').waitFor()
-  console.log('ok   a reload finds everything again')
+  done('a reload finds everything again')
 } catch (error) {
   await mkdir('shots', { recursive: true })
   await page?.screenshot({ path: `shots/${name}-failed.png` }).catch(() => {})
   console.error(error)
   process.exitCode = 1
-} finally { await browser.close(); await close() }
+} finally { clearTimeout(watchdog); await browser.close(); await close() }
