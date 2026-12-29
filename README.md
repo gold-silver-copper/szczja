@@ -94,3 +94,5 @@ the order and timing of a real call with made-up contents.
 `node test/run.js` runs the tests, also with Bun and Deno, and `test/browser.mjs` runs them in a page.
 
 [DESIGN.md](DESIGN.md) has the reasons and the known gaps.
+
+MIT licensed. The test fixtures are shaped after recordings in Rig, see `test/fixtures/README.md`.
