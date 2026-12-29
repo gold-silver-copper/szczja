@@ -72,6 +72,7 @@ export async function openRuntime({
   // --- the journal
 
   async function write(at, made) {
+    if (shut ?? at.broken) throw shut ?? at.broken // also between two facts of one step
     const fact = freeze(plain({ ...made, n: given + 1, time: Date.now() }))
     const count = judge(state, fact)
     given = fact.n
@@ -488,8 +489,8 @@ export async function openRuntime({
     const not = new Set(unsure)
     const shared = (await store.read(journalOf(''))).map((fact, at) => ({ n: at + 1, ...fact }))
     const names = new Set(shared.filter(({ type }) => type === 'agent').map(({ agent }) => agent))
-    const own = await Promise.all([...names].map(name => store.read(journalOf(name))))
-    return [shared, ...own].flat().filter(({ n }) => n <= newest && !not.has(n)).sort((a, b) => a.n - b.n)
+    const own = await Promise.all([...names].map(async name => (await store.read(journalOf(name))).map(fact => ({ n: null, ...fact })))) // which is refused
+    return [shared, ...own].flat().filter(({ n }) => !(n > newest) && !not.has(n)).sort((a, b) => a.n - b.n)
   }
 
   try { state = fold((await facts(Infinity)).map(fact => freeze(fact))) } catch (error) { await release(); throw error }

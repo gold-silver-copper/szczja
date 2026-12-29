@@ -578,6 +578,35 @@ test('a session is let go only once nothing more is written, also if what they s
   await next.runtime.close()
 })
 
+test('nothing follows in a step during which what they share broke', async () => {
+  const store = memoryStore()
+  let go
+  const { runtime } = await pair({ ...store, append: async (log, fact) => {
+    if (fact.type === 'saved') throw new Error('disk full')
+    if (fact.type === 'message') await new Promise(resolve => { go = resolve })
+    return store.append(log, fact)
+  } })
+  const sent = fails(runtime.send('a', 'go'), 'journal')
+  await eventually(() => go)
+  await fails(runtime.save('key', 1), 'journal')
+  go()
+  await sent
+  equal((await store.read('agent:["main","a"]')).map(({ type }) => type), ['message'])
+  await runtime.close()
+})
+
+test('a journal with a fact that has no number of its own is refused', async () => {
+  for (const n of [undefined, 'x', 1.5, 1]) {
+    const store = memoryStore()
+    const { runtime, said } = await pair(store)
+    await said('a')
+    await runtime.close()
+    await store.append('agent:["main","a"]', { type: 'message', agent: 'a', mode: 'inform', by: 'user', parts: [{ type: 'text', text: 'x' }], n })
+    await fails(pair(store), 'journal')
+    await fails(pair(store), 'journal') // and it is not left locked
+  }
+})
+
 test('a session from before agents had journals of their own goes on', async () => {
   const { runtime, said } = await pair(memoryStore())
   await said('a')
