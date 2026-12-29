@@ -628,9 +628,9 @@ test('questions that waited together are answered one by one', async () => {
 })
 
 test('an agent that asks two things at once gets an answer to each', async () => {
-  const { runtime, waiting, over } = await sharing({ markers: { P: ['MARK-one', 'MARK-two'], C: ['MARK-C'] } })
+  const { runtime, over } = await sharing({ markers: { P: ['MARK-one', 'MARK-two'], C: ['MARK-C'] } })
   await runtime.send('P', 'go')
-  await waiting(1)
+  await eventually(async () => (await runtime.facts()).filter(({ type, by }) => type === 'message' && by === 'P').length === 2)
   equal((await over())[0], 'MARK-one|MARK-two')
 })
 

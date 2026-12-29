@@ -235,10 +235,14 @@ export async function openRuntime({
   async function turn({ n, agent }) {
     const outcome = await rooted(agent, signal => run({ n, kind: 'turn', agent }, signal, async scope => {
       let all = true
+      let question // A turn answers one at most, so its last reply is for the one who asked and nobody else.
       for (let step = 0; step < maxSteps; step++) {
         await emit(state => {
           scope.signal.throwIfAborted()
-          return agentOf(state, agent).waiting.filter(({ mode }) => all || mode !== 'queue').map(message => ({ type: 'taken', turn: n, message: message.n }))
+          const { waiting } = agentOf(state, agent)
+          const first = waiting.find(({ mode }) => mode !== 'inform')
+          if (!step && first?.asker !== undefined) question = first.n
+          return waiting.filter(({ n, mode, asker }) => asker === undefined ? mode !== 'queue' || (all && !question) : n === question).map(message => ({ type: 'taken', turn: n, message: message.n }))
         })
         const { n: reply, outcome: { value: { message } } } = await chat(scope)
         const asked = callsOf(message)
@@ -248,7 +252,7 @@ export async function openRuntime({
           const done = await Promise.allSettled(asked.map(({ name }, at) => inOrder(named.get(name)?.writes, () => tool(scope, { reply, at, name, ...readArgs(message, at) }))))
           const failed = done.find(({ status }) => status === 'rejected')
           if (failed) throw failed.reason
-        } else if (!agentOf(state, agent).waiting.some(({ mode }) => mode !== 'inform')) {
+        } else if (question || !agentOf(state, agent).waiting.some(({ mode, asker }) => mode !== 'inform' && asker === undefined)) {
           if (!textOf(message).trim() && message.stop.reason !== 'stop') throw new RigError('empty', `The model gave no answer (${message.stop.raw}).`)
           return
         }
@@ -313,7 +317,10 @@ export async function openRuntime({
         need(`model:${request.model}`)
         return hold(scope, operation(scope, kind, request))
       },
-      /** Asks an agent below this one and waits for its answer: `{ text, artifacts }`. */
+      /**
+       * Asks an agent below this one and waits for its answer: `{ text, artifacts }`. It answers one question
+       * at a time, each in a turn of its own. What the user tells it meanwhile can join that turn.
+       */
       ask(child, message) {
         if (child === scope.agent || !isBelow(state, child, scope.agent)) throw new RigError('grant', `${child} is not below ${scope.agent}`)
         return hold(scope, question(scope, child, message))
