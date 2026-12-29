@@ -41,3 +41,16 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: node lab/scenarios.mjs ${{ matrix.kernel }}
+  starve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy: { fail-fast: false, matrix: { run: [node, bun, 'deno run -A'] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - if: matrix.run == 'bun'
+        uses: oven-sh/setup-bun@v2
+      - if: startsWith(matrix.run, 'deno')
+        uses: denoland/setup-deno@v2
+      - run: ${{ matrix.run }} lab/starve.mjs
