@@ -296,6 +296,8 @@ try {
     await page.getByText('47 of 50 requests left today').waitFor()
     must(page.url() === 'https://szczja.mogy.la/app/index.html', `The code stays in the address: ${page.url()}`)
     must(!await page.locator('#talk').isVisible(), 'It offers a call that it cannot make')
+    await live.locator('textarea').waitFor()
+    must(!await live.getByText('Hello from the real one').count(), 'A free model is given what was said to another')
     await page.locator('#account').click()
     await page.screenshot({ path: `shots/${name}-openrouter.png` })
     await page.getByRole('button', { name: 'Not now' }).click()

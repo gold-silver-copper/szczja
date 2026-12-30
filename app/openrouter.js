@@ -3,6 +3,7 @@ import { purse } from './purse.js'
 
 const HOME = 'https://openrouter.ai'
 const ANY = 'openrouter/free'
+const soon = () => AbortSignal.timeout(10_000)
 /** Which free models to ask first, by what they were good at when this was written. */
 const PREFER = [/\/glm/, /nemotron.*ultra/, /intellect/, /gemma.*31b/]
 
@@ -17,7 +18,7 @@ export function choose(list) {
 /** Changes the code with which the user came back from the sign-in for a key of theirs. */
 export async function exchange({ fetch, code, verifier }) {
   const answer = await fetch(`${HOME}/api/v1/auth/keys`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
+    method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error', signal: soon(),
     body: JSON.stringify({ code, code_verifier: verifier, code_challenge_method: 'S256' }),
   })
   const { key } = await answer.json().catch(() => ({}))
@@ -34,7 +35,7 @@ export async function freeChat({ fetch, key, left = () => {} }) {
   const send = purse({ key, fetch: authorized(fetch, HOME, bearer(key)), allow: () => true })
   let timer
   const count = async () => {
-    const answer = await send(`${HOME}/api/v1/key`).catch(() => null) // it is only a count
+    const answer = await send(`${HOME}/api/v1/key`, { signal: soon() }).catch(() => null) // it is only a count
     if (answer?.status === 401) throw new Error('OpenRouter does not know this sign-in any more. Sign out under "Account", then sign in again.')
     const { data } = await answer?.json().catch(() => ({})) ?? {}
     if (data?.free_model_daily_requests) left(data.free_model_daily_requests)
@@ -43,7 +44,7 @@ export async function freeChat({ fetch, key, left = () => {} }) {
     try { return await send(...request) } finally { clearTimeout(timer); timer = setTimeout(() => count().catch(() => {}), 1500) }
   }
   await count()
-  const list = await fetch(`${HOME}/api/v1/models`).then(answer => answer.json()).catch(() => null)
+  const list = await fetch(`${HOME}/api/v1/models`, { signal: soon() }).then(answer => answer.json()).catch(() => null)
   const models = choose(list?.data ?? [])
   const model = openai({ id: 'openrouter', base: `${HOME}/api/v1/`, fetch: counted }).model(models[0])
   return { ...model, ops: { chat: (request, context) => model.ops.chat({ ...request, extra: { ...request.extra, models } }, context) } }

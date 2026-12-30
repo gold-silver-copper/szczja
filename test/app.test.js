@@ -264,6 +264,21 @@ test('a free model talks, remembers by words, counts what is left and offers nei
   await runtime.close()
 })
 
+test('whoever talks for free pays for no memory, also with a provider for pictures', async () => {
+  const paid = []
+  const provider = scripted()
+  const counted = { ...provider, model: name => { const model = provider.model(name); return { ...model, ops: { ...model.ops, embed: () => { paid.push(name); throw new Error('paid') }, chat: () => { paid.push(name); throw new Error('paid') } } } } }
+  const { models, tools, plugins, setup } = crew(counted, false, scripted({ chat: ({ messages }) => JSON.stringify(messages) }).model('free'))
+  const runtime = await openRuntime({ store: memoryStore(), models, tools: [...tools, ...interfaceTools], plugins, capabilities: { interface: {} } })
+  await setup(runtime)
+  await runtime.send('lead', 'What fur does the fox Lisa have?')
+  await runtime.idle('lead')
+  ok(textOf(runtime.messages('lead').at(-1)).includes('russet fur'))
+  equal(paid, [])
+  equal(runtime.view().agents.map(({ name }) => name), ['lead', 'painter'])
+  await runtime.close()
+})
+
 test('a sign-in that is over says so, and OpenRouter being away keeps nothing from starting', async () => {
   await fails(freeChat({ key: 'k', fetch: async () => new Response('{}', { status: 401 }) }))
   ok((await freeChat({ key: 'k', fetch: async () => { throw new TypeError('offline') } })).ops.chat)

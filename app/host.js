@@ -82,7 +82,8 @@ async function start() {
   // Made-up answers never join a real conversation. At an address that is not ours nothing is kept at all: whatever
   // else is there could read it.
   const isReal = Boolean(token ?? key ?? router)
-  const database = isReal ? 'szczja' : isCompanion || isOurs ? 'szczja-simulated' : null
+  // Free models may keep what they read, so they get a conversation of their own and none of the other.
+  const database = router ? 'szczja-free' : isReal ? 'szczja' : isCompanion || isOurs ? 'szczja-simulated' : null
   $('mode').textContent = isReal ? router ? '(free models)' : '' : `(simulated: no model is used${database ? '' : ', and nothing is kept'})`
 
   const { recalled } = await agents.call('start', { token, key, router, database })
@@ -133,20 +134,21 @@ function openMark(name) {
 function account() {
   const dialog = $('key')
   const [form, problem] = [dialog.querySelector('form'), dialog.querySelector('[role=alert]')]
-  const keep = (name, value, remember) => { put(name, value, remember); location.reload() }
+  let attempt = 0
+  const keep = (name, value, remember) => { attempt++; put(name, value, remember); location.reload() } // nothing that is being tried comes after it
   $('account').textContent = key || router ? 'Account' : 'Sign in'
   $('account').hidden = false
   $('account').onclick = () => { problem.textContent = ''; dialog.showModal() }
   $('signin').hidden = Boolean(router)
   $('signout').hidden = !router
   $('stay').closest('p').hidden = Boolean(router)
+  $('ending').hidden = !router
   $('signin').onclick = () => signIn($('stay').checked).catch(error => { problem.textContent = error.message })
   $('signout').onclick = () => keep(ROUTER, null)
-  let attempt = 0
   dialog.onclose = () => { attempt++; $('secret').value = '' } // and what is being tried is not kept
   form.querySelector('[value=close]').onclick = () => dialog.close()
   form.querySelector('[value=forget]').hidden = !key
-  form.querySelector('[value=forget]').onclick = () => { attempt++; keep(KEY, null) }
+  form.querySelector('[value=forget]').onclick = () => keep(KEY, null)
   form.onsubmit = async event => {
     event.preventDefault()
     const [value, remember, mine] = [$('secret').value.trim(), $('remember').checked, ++attempt]

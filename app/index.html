@@ -2,6 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' wss://api.openai.com; frame-src 'self' http://localhost:*; worker-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width">
 <title>szczja</title>
 <link rel="stylesheet" href="host.css">
@@ -17,9 +18,10 @@
 <dialog id="ask"><p></p><form method="dialog"><button value="no" autofocus></button> <button value="yes"></button></form></dialog>
 <dialog id="key">
   <h2>Use real models</h2>
-  <p>Sign in with OpenRouter to talk for free. It allows some requests a day, and one message can take several. Free models may keep what you write or learn from it, so tell them nothing private.</p>
+  <p>Sign in with OpenRouter to talk for free. It allows some requests a day, and one message can take several. Free models may keep what you write or learn from it, so tell them nothing private. What you say to them is a conversation of its own, and they see nothing of the others.</p>
   <p><button id="signin" type="button">Sign in with OpenRouter</button> <button id="signout" type="button" hidden>Sign out of OpenRouter</button></p>
   <p><label><input id="stay" type="checkbox" checked> Stay signed in with this browser.</label></p>
+  <p id="ending" class="small" hidden>To sign out forgets the key here and keeps the conversation. To end the key for good, delete "szczja" at openrouter.ai/settings/keys.</p>
   <form>
     <h2>Pictures and calls</h2>
     <p>They need an OpenAI key of yours, and OpenAI bills you for them. Set a limit there. Without OpenRouter it is used for talking too.</p>

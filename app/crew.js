@@ -3,16 +3,18 @@ import { artifactsOf } from '../src/content.js'
 
 /**
  * Two agents: `lead` talks, remembers and hands on, `painter` makes pictures. They are the same with
- * a real provider and with a scripted one. `chat` is another model to talk with. Without a `provider` it is
- * alone: then there are no pictures and no calls, and memory goes by the words that texts share.
+ * a real provider and with a scripted one. `chat` is another model to talk with, that of someone who may not
+ * want to pay for each message: so memory then goes by the words that texts share, and not by the provider.
+ * Without a `provider` there are no pictures and no calls.
  */
 export function crew(provider, simulated, chat) {
   const name = (real, other) => provider.model(simulated ? other : real)
   const models = {
     chat: chat ?? name('gpt-4o-mini', 'chat'),
-    ...provider ? { voice: name('gpt-realtime-mini', 'voice'), images: name('gpt-image-2', 'images'), embeddings: name('text-embedding-3-small', 'embeddings') } : { words: scripted().model('words') },
+    ...provider ? { voice: name('gpt-realtime-mini', 'voice'), images: name('gpt-image-2', 'images'), embeddings: name('text-embedding-3-small', 'embeddings') },
+    ...chat && { words: scripted().model('words') },
   }
-  const recall = provider ? 'embeddings' : 'words'
+  const recall = chat ? 'words' : 'embeddings'
   const remembers = memory({ model: recall })
   const extra = simulated ? {} : { extra: { quality: 'low' } }
   const tools = [
