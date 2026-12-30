@@ -1,6 +1,7 @@
 import { run } from './agent.js'
 import { dress } from './cloth.js'
 import { contextSize } from './compact.js'
+import { cutName } from './name.js'
 import { systemPrompt } from './prompt.js'
 import { js } from './tool.js'
 import { createView, element } from './view.js'
@@ -198,6 +199,7 @@ addEventListener('account', showModels)
 await openChat()
 showModels()
 const notice = kernel.takeNotice()
+cutName($('name'))
 kernel.ready()
 
 if (real) {

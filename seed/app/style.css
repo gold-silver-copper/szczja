@@ -28,11 +28,11 @@ a:any-link { color: var(--text); text-decoration-color: var(--copper); text-unde
 #trim { position: fixed; inset: 10px; width: calc(100% - 20px); height: calc(100% - 20px); z-index: -1; pointer-events: none; }
 /* In a chat only its sides are seen, so that nothing scrolls over the hems. */
 body:not(.home) #trim { inset-block: -4rem; height: calc(100% + 8rem); }
-#trim, #towel { image-rendering: pixelated; }
+#trim, #towel, #name { image-rendering: pixelated; }
 #towel, #intro { display: none; }
 .home #towel { display: block; width: min(100%, 604px); margin: 4.5rem auto 0; }
-.home #intro { display: block; margin: 1rem auto 1.8rem; font: 400 clamp(3.4rem, 11vw, 6rem)/1 var(--ustav); letter-spacing: .04em; }
-#intro b { font-weight: inherit; color: var(--gold); }
+.home #intro { display: block; width: min(92%, 445px); margin: 1.6rem auto 2rem; }
+#name { display: block; width: 100%; }
 
 /* --- the message box */
 
