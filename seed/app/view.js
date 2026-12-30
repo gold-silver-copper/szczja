@@ -37,7 +37,9 @@ export function createView(log) {
 
   function step({ id, args }) {
     const { note, code: source } = parseArgs(args)
-    const node = element('details', { className: 'step' }, element('summary', { textContent: note ?? 'A step' }), code(source ?? args, 'js'))
+    const ran = element('code', { textContent: source ?? args })
+    const node = element('details', { className: 'step' }, element('summary', { textContent: note ?? 'A step' }), element('pre', {}, ran))
+    node.addEventListener('toggle', () => highlight(ran, 'js'), { once: true }) // few are ever opened
     node.dataset.state = 'waiting'
     steps.set(id, node)
     return node

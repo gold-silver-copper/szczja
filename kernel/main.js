@@ -85,7 +85,8 @@ function api(frame) {
         const name = store.normalise(path)
         if (!await store.updateWork(tree => tree.delete(name))) throw new Error(`No such file: ${path}`)
       },
-      changed: async () => store.changes(await store.tree('live'), await store.tree('work')),
+      /** What is not live yet. For a page that is being tested nothing is: it runs as if it were. */
+      changed: async () => probe ? [] : store.changes(await store.tree('live'), await store.tree('work')),
       async revert() { readOnly(); await store.replaceWork(await store.tree('live')) },
     },
     kv: {

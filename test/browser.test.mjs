@@ -174,9 +174,9 @@ test('a test start that never finished is reported', async () => {
   await page.getByText('never finished its test').waitFor()
   await say('go on')
   await agent().getByText('I see.').waitFor()
-  const { messages } = last(server.mock.requests)
+  // The one after it reminds the model of its draft.
+  const { messages } = server.mock.requests.find(({ messages }) => last(messages).content === 'go on')
   assert.match(messages.at(-2).content, /last test start never finished/)
-  assert.equal(messages.at(-1).content, 'go on')
 })
 
 test('the rehearsal speaks the language of every provider', async () => {
@@ -255,6 +255,7 @@ test('answers are HTML that cannot do anything', async () => {
   await page.screenshot({ path: `shots/${name}-answer.png` })
   await page.emulateMedia({ colorScheme: 'dark' })
   await agent().locator('.step').nth(2).locator('summary').click()
+  await page.waitForFunction(() => { const { CSS } = document.querySelector('#stage iframe:not(.waiting)').contentWindow; return !CSS.highlights || CSS.highlights.get('string').size }) // coloured once it is open
   await page.screenshot({ path: `shots/${name}-answer-dark.png` })
   await page.screenshot({ path: `shots/${name}-steps-open.png` })
   await page.setViewportSize({ width: 390, height: 780 })

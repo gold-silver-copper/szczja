@@ -55,6 +55,9 @@ for (const [number, { calls, answer }] of Object.entries(WISHES)) for (const [sl
     await agent().locator('#input').fill('A wish')
     await agent().getByRole('button', { name: 'Send' }).click()
     await atRest(page, server.mock, 'A wish - szczja')
-    await cameTrue()
+    await cameTrue().catch(error => {
+      const heard = server.mock.requests.at(-1).messages.slice(1).filter(({ role }) => role !== 'assistant').map(({ content }) => content.slice(-500))
+      throw new Error(`${error.message}\nThe model was told:\n${heard.join('\n---\n')}`, { cause: error })
+    })
   })
 }
