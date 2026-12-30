@@ -49,6 +49,7 @@ async function fromTree(path) {
   return new Response(text, { headers: { 'content-type': `${TYPES[extension] ?? 'text/plain'}; charset=utf-8`, 'cache-control': 'no-store' } })
 }
 
+/** A tree by its name, or that of a version by its number. */
 function readTree(name) {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('szczja-pi')
@@ -56,8 +57,10 @@ function readTree(name) {
     open.onerror = () => reject(open.error)
     open.onsuccess = () => {
       const db = open.result
-      const get = db.transaction('trees').objectStore('trees').get(name)
-      get.onsuccess = () => { resolve(get.result); db.close() }
+      const isVersion = /^\d+$/.test(name)
+      const store = isVersion ? 'snapshots' : 'trees'
+      const get = db.transaction(store).objectStore(store).get(isVersion ? Number(name) : name)
+      get.onsuccess = () => { resolve(isVersion ? get.result?.tree : get.result); db.close() }
       get.onerror = () => { reject(get.error); db.close() }
     }
   })

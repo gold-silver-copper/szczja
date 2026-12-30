@@ -123,7 +123,8 @@ function api(frame) {
   }
 }
 
-function openFrame(mode) {
+/** Opens the page of a tree: `test`, or the number of a version, which no other tab can change while it loads. */
+function openFrame(mode, tree) {
   const el = document.createElement('iframe')
   el.title = mode === 'probe' ? 'Test start' : 'Agent'
   el.className = 'waiting'
@@ -131,7 +132,7 @@ function openFrame(mode) {
   frame.ready = new Promise(resolve => { frame.markReady = () => resolve(true) })
   frame.failed = new Promise(resolve => { frame.fail = resolve })
   frame.shown = new Promise(resolve => { frame.markShown = resolve })
-  el.src = `./vfs/${mode === 'probe' ? 'test' : 'live'}/app/index.html`
+  el.src = `./vfs/${tree}/app/index.html`
   frames.add(frame)
   stage.append(el)
   return frame
@@ -176,7 +177,7 @@ const check = tree => navigator.locks.request(TESTING, async () => {
   const trial = await store.freeze(tree)
   if (!trial.files.has('app/index.html')) return 'app/index.html is missing'
   try { localStorage.setItem(TESTING, '1') } catch {} // it may be full
-  const frame = openFrame('probe')
+  const frame = openFrame('probe', 'test')
   try {
     const started = await starts(frame, 300)
     if (started) await sleep(SETTLE_MS)
@@ -197,7 +198,7 @@ async function boot(isNew = false) {
   const head = await store.get('head')
   let reason = 'its files are gone'
   if (store.sound(await store.tree('live'))) {
-    const frame = openFrame('live')
+    const frame = openFrame('live', head)
     const started = await starts(frame, 3000)
     if (started && isNew) await sleep(SETTLE_MS)
     if (mine !== boots) return closeFrame(frame)
