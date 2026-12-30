@@ -40,9 +40,10 @@ function inOrder() {
 
 const json = value => { try { return JSON.stringify(value, null, 1) ?? String(value) } catch { return String(value) } }
 
+/** Text for the model. Errors of the kernel are from another window, so `instanceof Error` does not know them. */
 function print(value) {
   if (typeof value === 'string') return value
-  if (value instanceof Error) return value.stack?.includes(value.message) ? value.stack : `${value}\n${value.stack ?? ''}` // Firefox leaves the message out
+  if (/Error|DOMException/.test(Object.prototype.toString.call(value))) return value.stack?.includes(value.message) ? value.stack : `${value}\n${value.stack ?? ''}` // Firefox leaves the message out
   // Several files at once: as they are, because in JSON no line of them could be copied for an edit.
   if ((value?.constructor === Object || Array.isArray(value)) && Object.values(value).some(part => typeof part === 'string' && part.includes('\n'))) {
     return Object.entries(value).map(([key, part]) => `--- ${key}\n${typeof part === 'string' ? part : json(part)}`).join('\n')

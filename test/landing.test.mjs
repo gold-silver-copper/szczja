@@ -176,3 +176,7 @@ test('files that are read together can be copied from, and an edit says where it
   assert.ok(read.includes('--- css\n') && read.includes(html.split('<title>')[0]) && read.endsWith('--- size\n2'), read.slice(-600))
   assert.ok(changed.startsWith(`Changed: app/x.js (written, 4 characters), app/x.js (line 1), app/index.html (line ${line}). This is in your draft.`), changed)
 })
+test('the model is told what the kernel refused', async () => {
+  const seen = await wish([step("await fs.read('app/none.js')"), step("console.log(await fs.read('app/none.js').catch(error => error))"), { text: '<p>Hm.</p>' }], () => undefined)
+  for (const text of seen.results.slice(-2)) assert.match(text, /No such file: app\/none\.js/)
+})
