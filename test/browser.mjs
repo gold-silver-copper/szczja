@@ -234,7 +234,7 @@ try {
     await mkdir('shots', { recursive: true })
     await page.screenshot({ path: `shots/${name}-key.png` })
     await page.getByRole('button', { name: 'Use it' }).click()
-    await page.getByRole('button', { name: 'Your key' }).waitFor()
+    await page.getByRole('button', { name: 'Your key', exact: true }).waitFor()
     await box.fill('Who is there?')
     await box.press('Enter')
     await live.getByText('Hello from the real one').waitFor()
@@ -254,7 +254,7 @@ try {
     await page.locator('#secret').fill(secret)
     await page.locator('#remember').check()
     await page.getByRole('button', { name: 'Use it' }).click()
-    await page.getByRole('button', { name: 'Your key' }).waitFor()
+    await page.getByRole('button', { name: 'Your key', exact: true }).waitFor()
     must(JSON.stringify(await where()) === JSON.stringify([null, secret]), 'The key is not remembered')
     await live.getByText('Hello from the real one').waitFor()
 
