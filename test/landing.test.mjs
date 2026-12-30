@@ -107,12 +107,20 @@ test('two tabs edit one file and neither edit is lost', async () => {
   const css = await one.evaluate(kernel => kernel.fs.read('app/style.css'))
   assert.ok(css.includes('--red: #111111') && css.includes('--gold: #222222'))
 })
-test('what another tab changed since the test is not published', async () => {
+test('what another tab changed since the test is not published, and not lost', async () => {
   const [one, two] = await openTwo()
   await one.evaluate(kernel => kernel.fs.write('app/one.js', '// one'))
   assert.equal(await one.evaluate(kernel => kernel.check()), null)
   await two.evaluate(kernel => kernel.fs.write('app/two.js', '// two'))
-  await assert.rejects(one.evaluate(kernel => kernel.commit('One')), /changed since they were tested/)
+  await one.evaluate(kernel => kernel.commit('One', ['app/one.js']))
+  assert.deepEqual(await two.evaluate(kernel => kernel.fs.changed()), ['app/two.js'])
+})
+test('what another tab changed just before the test is not published unseen', async () => {
+  const [one, two] = await openTwo()
+  await one.evaluate(kernel => kernel.fs.write('app/one.js', '// one'))
+  await two.evaluate(kernel => kernel.fs.write('app/two.js', '// two')) // the model was told of one.js only
+  assert.equal(await one.evaluate(kernel => kernel.check()), null)
+  await assert.rejects(one.evaluate(kernel => kernel.commit('One', ['app/one.js'])), /did not make: app\/two\.js/)
   assert.deepEqual(await two.evaluate(kernel => kernel.fs.changed()), ['app/one.js', 'app/two.js'])
 })
 test('a tab that opens during a test takes it for no freeze', async () => {

@@ -115,7 +115,7 @@ Return only what you need: files can be long. Look first, then change and apply 
       if (strange.length) throw new Error(`Nothing was applied. The draft also has changes that you did not make: ${strange.join(', ')}. They came while you worked, perhaps from another chat. Look at them. Apply again if they may go live too, or else ask the user.`)
       const problem = await kernel.check()
       if (problem) throw new Error(`Rejected. The running version is untouched. The test said:\n${problem}`)
-      after = () => kernel.commit(note)
+      after = () => kernel.commit(note, names)
       files = names
     })
     const log = (...parts) => lines.push(parts.map(print).join(' '))

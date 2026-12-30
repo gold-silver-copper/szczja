@@ -22,7 +22,7 @@ function nearly(text, wanted) {
 }
 
 let accounts
-let tested = null
+let tested = null // the copy that last passed
 let notice = null
 
 const frameOf = win => [...frames].find(frame => frame.el.contentWindow === win)
@@ -112,12 +112,12 @@ function api(frame) {
     signIn: () => { readOnly(); return signInPanel(accounts) },
     /** Starts the edited code out of sight. Returns null, or what went wrong. */
     async check() { readOnly(); return check() },
-    /** Runs the code that `check` passed, as a new version. Replaces the calling page. */
-    async commit(label) {
+    /** Runs exactly the code that `check` passed, as a new version, if it changes only the `expected` files. Replaces the calling page. */
+    async commit(label, expected) {
       readOnly()
-      const work = await store.tree('work')
-      if (!tested || store.changes(tested, work).length) throw new Error('The files changed since they were tested. Call check again.')
-      await store.publish(String(label || 'Untitled change').slice(0, 120), work, undefined, work)
+      if (!tested) throw new Error('Nothing has passed a test. Call check first.')
+      await store.promote(String(label || 'Untitled change').slice(0, 120), tested, expected)
+      tested = null
       await boot(true)
     },
   }
@@ -131,7 +131,7 @@ function openFrame(mode) {
   frame.ready = new Promise(resolve => { frame.markReady = () => resolve(true) })
   frame.failed = new Promise(resolve => { frame.fail = resolve })
   frame.shown = new Promise(resolve => { frame.markShown = resolve })
-  el.src = `./vfs/${mode === 'probe' ? 'work' : 'live'}/app/index.html`
+  el.src = `./vfs/${mode === 'probe' ? 'test' : 'live'}/app/index.html`
   frames.add(frame)
   stage.append(el)
   return frame
@@ -170,10 +170,11 @@ function show(frame) {
 // with the page, so a mark without its lock is one that was left. It also keeps two tabs from testing at once.
 const TESTING = 'szczja.testing'
 
-const check = () => navigator.locks.request(TESTING, async () => {
+/** Tests the draft, or `tree`. Returns null, or what went wrong. */
+const check = tree => navigator.locks.request(TESTING, async () => {
   tested = null
-  const work = await store.tree('work')
-  if (!work.has('app/index.html')) return 'app/index.html is missing'
+  const trial = await store.freeze(tree)
+  if (!trial.files.has('app/index.html')) return 'app/index.html is missing'
   try { localStorage.setItem(TESTING, '1') } catch {} // it may be full
   const frame = openFrame('probe')
   try {
@@ -183,7 +184,7 @@ const check = () => navigator.locks.request(TESTING, async () => {
     if (!started) return `The page did not call kernel.ready() within ${START_MS / 1000} seconds`
     const deaf = await rehearse(frame, ANSWER_MS)
     if (frame.errors.length || deaf) return ['In the rehearsal:', ...frame.errors, deaf].filter(Boolean).join('\n')
-    tested = work
+    tested = trial
     return null
   } finally { closeFrame(frame); localStorage.removeItem(TESTING) }
 })
@@ -243,13 +244,9 @@ const panelActions = {
   restore: id => replace(() => store.restore(id)),
   reset: () => replace(async () => store.plant('Reset to original', await latestSeed())),
   async install(label, tree) {
-    await store.replaceWork(tree)
-    const problem = await check()
-    if (problem) {
-      await store.replaceWork(await store.tree('live'))
-      throw new Error(`It did not pass the test start: ${problem}`)
-    }
-    await replace(() => store.publish(label, tree, undefined, tree))
+    const problem = await check(tree)
+    if (problem) throw new Error(`It did not pass the test start: ${problem}`)
+    await replace(() => store.promote(label, tested))
   },
   /** The last way out: like a first visit. */
   erase: () => replace(async () => {
