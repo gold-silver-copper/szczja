@@ -36,7 +36,7 @@ body:not(.home) #trim { inset-block: -4rem; height: calc(100% + 8rem); }
 
 /* --- the message box */
 
-#composer { position: sticky; bottom: 1rem; margin: auto 0 1rem; padding: .9rem 1.1rem .6rem; background: var(--card); border: 2px solid var(--hem); box-shadow: 0 0 0 1rem var(--back); }
+#composer { position: sticky; bottom: 1rem; margin: auto 0 1rem; padding: .9rem 1.1rem .6rem; background: var(--card); border: 2px solid var(--hem); box-shadow: 0 1rem var(--back), 0 -1rem var(--back); }
 #composer:focus-within, [data-state] #composer { border-color: var(--gold); }
 .home #composer { position: static; margin: 0; box-shadow: none; }
 #composer p { display: flex; align-items: center; gap: .9rem; margin: .6rem 0 0; font-size: .8rem; color: var(--grey); }
