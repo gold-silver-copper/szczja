@@ -85,7 +85,8 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
         on.running?.(call.id)
         on.state?.('working', call.name)
         const started = performance.now()
-        const result = await runTool(tools, call, { ...context, signal, refuse: hasFailed && 'An earlier step of this reply failed. Read what went wrong and mend it, then call apply.' })
+        // As many characters as the model reads tokens are about a quarter of its memory.
+        const result = await runTool(tools, call, { ...context, signal, most: window, refuse: hasFailed && 'An earlier step of this reply failed. Read what went wrong and mend it, then call apply.' })
         entry.text = result.text
         entry.ms = Math.round(performance.now() - started)
         if (result.error) entry.error = hasFailed = true

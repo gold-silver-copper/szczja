@@ -1,7 +1,7 @@
 // The one tool: JavaScript in this page. Everything else is a function it can call.
 const LIMIT = 30000
 const MOST_MS = 600000
-const clip = text => text.length > LIMIT ? `${text.slice(0, LIMIT)}\n… cut, ${text.length - LIMIT} more characters` : text
+const clip = (text, most) => text.length > most ? `${text.slice(0, most)}\n… cut, ${text.length - most} more characters. Return less at once.` : text
 const AsyncFunction = (async () => {}).constructor
 
 /** Models put a fence round their code although nobody asked. */
@@ -64,8 +64,11 @@ Return only what you need: files can be long. Look first, then change and apply 
     type: 'object', additionalProperties: false, required: ['note', 'code'],
     properties: { note: { type: 'string', description: 'What this step does, in a few words' }, code: { type: 'string' } },
   },
-  /** `refuse` is why nothing may be applied now, if so. A result says whether it `touched` the draft, and which `files` go live. */
-  async run({ code }, { kernel, show, signal, refuse }) {
+  /**
+   * `refuse` is why nothing may be applied now, if so. `most` is how many characters to return. A result says whether it `touched` the draft, and which
+   * `files` go live.
+   */
+  async run({ code }, { kernel, show, signal, refuse, most = LIMIT }) {
     if (typeof code !== 'string' || !code.trim()) return { text: 'There was no code, so nothing ran. Send { "note": "what this does", "code": "the JavaScript" }.', error: true }
     const lines = []
     let after // what puts the applied draft in place of this page, once the step is over
@@ -111,7 +114,7 @@ Return only what you need: files can be long. Look first, then change and apply 
       })
       if (value !== undefined) lines.push(print(value))
     } catch (problem) { fail(problem) } finally { await rest().catch(fail) }
-    const ends = [clip(lines.join('\n')), after ? applied : touched && (await changed()).length ? `${did.length ? `Changed: ${did.join(', ')}. This` : 'What you changed'} is in your draft. The user sees nothing of it until you call await apply(note).` : '']
+    const ends = [clip(lines.join('\n'), Math.min(most, LIMIT)), after ? applied : touched && (await changed()).length ? `${did.length ? `Changed: ${did.join(', ')}. This` : 'What you changed'} is in your draft. The user sees nothing of it until you call await apply(note).` : '']
     return { text: ends.filter(Boolean).join('\n') || 'Done. Nothing was returned.', error, after, touched, files: after && files }
   },
 }

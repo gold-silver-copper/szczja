@@ -290,6 +290,19 @@ test('the agent compacts before the limit, and once more if it is refused', asyn
   assert.doesNotMatch('Rate limit reached', TOO_LONG)
 })
 
+test('a step returns no more than the model can take, also once a refusal has said how little that is', async () => {
+  const call = () => events({ choices: [{ delta: { tool_calls: [{ index: 0, id: '1', function: { name: 'js', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] })
+  const refuse = () => json({ error: { message: 'Request too large for model `x` on tokens per minute (TPM): Limit 8000, Requested 9293, please reduce your message size and try again.', code: 'rate_limit_exceeded' } }, 413)
+  const go = async (answers, transcript) => {
+    let given
+    const js = { name: 'js', description: '', parameters: {}, run: async (_, { most }) => { given = most; return { text: 'ok' } } }
+    await run({ chat: { transcript, queue: ['go on'], resume: false }, llm: scripted(...answers), model: 'm', window: 32000, system: 's', tools: [js], context: {}, save: async () => {}, on: {} })
+    return given
+  }
+  assert.equal(await go([call, 'fine'], []), 32000)
+  assert.equal(await go([refuse, SUMMARY, call, 'fine'], [{ role: 'user', text: words(5000) }, said(words(2500))]), 8000)
+})
+
 test('Markdown from models that insist on it', () => {
   assert.equal(fromMarkdown('`a<b` is **big**, see [x](https://x.y/)'), '<p><code>a&lt;b</code> is <strong>big</strong>, see <a href="https://x.y/">x</a></p>')
   assert.equal(fromMarkdown('# Hi\nText:\n- one\n- two\n\n1. first'), '<h3>Hi</h3><p>Text:</p><ul><li>one</li><li>two</li></ul><ol><li>first</li></ol>')
