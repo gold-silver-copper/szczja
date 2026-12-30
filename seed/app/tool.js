@@ -65,10 +65,10 @@ export const js = {
 fs.list(), fs.read(path), fs.write(path, text), fs.remove(path), fs.changed(), fs.revert(): a draft of your files. Nothing runs until apply.
 fs.edit(path, old, new): replaces a piece of a file. old must be copied exactly and occur once.
 apply(note, example): starts the draft out of sight and tests it. If it fails you get the reason and nothing changes. If it passes, it replaces this page and the chat goes on there. Call it last.
-example is a function that gets the window of that draft. It has answered a message and is back at its start page, where its chats are listed and a click opens one. What it saves is thrown away. Do there what the user will do with the new thing and return true if it works. Anything else is shown to you, and nothing goes live: async ({ document }) => { document.querySelector('#new').click(); return document.body.innerText.includes('…') }
+example may be left out. It is a function that gets the window of that draft. It has answered a message and is back at its start page, where its chats are listed and a click opens one. What it saves is thrown away. Do there what the user will do with the new thing and return true if it works. Anything else is shown to you, and nothing goes live: async ({ document }) => { document.querySelector('#new').click(); return document.body.innerText.includes('…') }
 show(nodeOrHtml): puts something live in the chat.
 Everything else a web page can do is yours too: fetch, the DOM, imports from a CDN, WebGPU, audio, workers.
-Return only what you need: files can be long. Look, change, check and apply in separate steps. To check, read again what you changed; an example for apply tries it as well. If any of a step fails, nothing of it is applied.`,
+Return only what you need: files can be long. Look, change, check and apply in separate steps. To check, read again what you changed; an example for apply tries it as well. If any of a step fails, nothing goes live, and what it changed so far stays in the draft.`,
   parameters: {
     type: 'object', additionalProperties: false, required: ['note', 'code'],
     properties: { note: { type: 'string', description: 'What this step does, in a few words' }, code: { type: 'string' } },
