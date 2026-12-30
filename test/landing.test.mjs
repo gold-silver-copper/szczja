@@ -487,5 +487,6 @@ test('a version applied by hand that is taken back is not said to be live', asyn
   await agentIn(page).getByRole('button', { name: 'Send' }).click()
   await page.getByText('Went back to “Original”').waitFor()
   await agentIn(page).getByText('did not go live').waitFor()
-  assert.equal(await agentIn(page).getByText('and went live').count(), 0)
+  assert.equal(await agentIn(page).locator('#log').getByText('and went live').count(), 0)
+  assert.doesNotMatch(await page.title(), /went live|Passed the test/)
 })

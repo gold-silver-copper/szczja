@@ -39,7 +39,8 @@ async function openChat() {
 
 async function save(saved) {
   if (!saved.transcript.length) return // a new chat is saved with its first message, which names it
-  saved.title ||= saved.transcript.find(({ text }) => !text.startsWith('[kernel]'))?.text.slice(0, 200) ?? ''
+  const first = saved.transcript.find(({ text }) => !text.startsWith('[kernel]'))?.text ?? ''
+  saved.title ||= (first.startsWith('! ') ? first.split('\n')[0] : first).slice(0, 200) // of your own JavaScript, not what it returned
   await kernel.kv.set('chat:' + saved.id, saved)
   if (real) others.postMessage(saved.id)
   const index = await chats()
