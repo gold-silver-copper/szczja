@@ -24,7 +24,7 @@ export function purse({ fetch, key, allow }) {
     left -= weight
     const response = await fetch(url, init)
     if (response.ok) {
-      if (!response.headers.get('content-type')?.startsWith('text/event-stream')) return response
+      if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) return response
       return new Response(response.body.pipeThrough(new TextDecoderStream()).pipeThrough(byLine(line => line.replaceAll(key, '(the key)'))).pipeThrough(new TextEncoderStream()), response)
     }
     const said = (await response.text()).replaceAll(key, '(the key)').replace(/\bsk-[\w*.-]{6,}/g, '(the key)')
@@ -39,7 +39,7 @@ function byLine(change) {
   let rest = ''
   return new TransformStream({
     transform(text, out) {
-      const at = text.lastIndexOf('\n') + 1
+      const at = Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1
       if (!at) { rest += text; return }
       out.enqueue(change(rest + text.slice(0, at)))
       rest = text.slice(at)
