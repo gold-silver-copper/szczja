@@ -7,11 +7,19 @@ import { focusAgent, signInPanel, toast, versionsPanel, welcome } from './panels
 
 const START_MS = 10000
 const ANSWER_MS = 4000
+const SETTLE_MS = 400
 const stage = document.getElementById('stage')
 const statusLine = document.getElementById('status')
 const frames = new Set()
 /** Passes a change on to the agent's page, as an ordinary event. */
 const tell = name => { for (const { el } of frames) el.contentWindow.dispatchEvent(new Event(name)) }
+
+/** Where `wanted` is in `text` but for its white space, exactly as it stands there. Nothing if it is not there once. */
+function nearly(text, wanted) {
+  const words = wanted.trim().split(/\s+/).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const found = [...text.matchAll(new RegExp(words.join('\\s+'), 'g'))]
+  return found.length === 1 ? found[0][0] : undefined
+}
 
 let accounts
 let tested = null
@@ -40,6 +48,8 @@ function api(frame) {
     mode: frame.mode,
     /** Call once the interface is up. A version that never does is rejected. */
     ready: () => frame.markReady(),
+    /** Resolves once the user sees this page. A new version is first watched for a moment. */
+    shown: frame.shown,
     /** What the kernel has to tell the agent, once. */
     takeNotice() { if (probe) return null; const text = notice; notice = null; return text },
     fs: {
@@ -54,6 +64,20 @@ function api(frame) {
         if (typeof text !== 'string') throw new Error('Files hold text. Put binary data in a data: URL.')
         const name = store.normalise(path)
         await store.updateWork(tree => { tree.set(name, text) })
+      },
+      /** Replaces a piece of a file. `before` must occur once, or nothing is changed. */
+      async edit(path, before, next) {
+        readOnly()
+        const name = store.normalise(path)
+        await store.updateWork(tree => {
+          const text = tree.get(name)
+          if (text === undefined) throw new Error(`No such file: ${path}`)
+          if (typeof next !== 'string') throw new Error('Files hold text. edit(path, old, new) needs both.')
+          const count = before ? text.split(before).length - 1 : 0
+          const near = !count && before?.trim() && nearly(text, before)
+          if (count !== 1) throw new Error(`That text occurs ${count} times in ${path}, not once. Nothing was changed.${near ? ` It differs only in its white space from this, which you can copy:\n${near}` : ''}`)
+          tree.set(name, text.replace(before, () => next))
+        })
       },
       async remove(path) {
         readOnly()
@@ -90,8 +114,8 @@ function api(frame) {
       readOnly()
       const work = await store.tree('work')
       if (!tested || store.changes(tested, work).length) throw new Error('The files changed since they were tested. Call check again.')
-      await store.publish(String(label || 'Untitled change').slice(0, 120), work)
-      await boot()
+      await store.publish(String(label || 'Untitled change').slice(0, 120), work, undefined, work)
+      await boot(true)
     },
   }
 }
@@ -103,6 +127,7 @@ function openFrame(mode) {
   const frame = { el, mode, errors: [], play: mode === 'probe' ? playModel(accounts.status()) : null }
   frame.ready = new Promise(resolve => { frame.markReady = () => resolve(true) })
   frame.failed = new Promise(resolve => { frame.fail = resolve })
+  frame.shown = new Promise(resolve => { frame.markShown = resolve })
   el.src = `./vfs/${mode === 'probe' ? 'work' : 'live'}/app/index.html`
   frames.add(frame)
   stage.append(el)
@@ -131,16 +156,18 @@ matchMedia('(prefers-color-scheme: dark)').onchange = () => { for (const frame o
 function show(frame) {
   for (const other of [...frames]) if (other !== frame) closeFrame(other)
   frame.el.className = ''
+  frame.markShown()
   tint(frame)
   statusLine.hidden = true
   // A frame cannot take the focus while it is hidden, so what the agent asked for at start was lost.
   if (!document.querySelector('dialog')) focusAgent()
 }
 
-// Stays behind if a test start freezes the page, which nothing on the page can survive.
+// Stays behind if a test start freezes the page, which nothing on the page can survive. The lock of that name goes
+// with the page, so a mark without its lock is one that was left. It also keeps two tabs from testing at once.
 const TESTING = 'szczja.testing'
 
-async function check() {
+const check = () => navigator.locks.request(TESTING, async () => {
   tested = null
   const work = await store.tree('work')
   if (!work.has('app/index.html')) return 'app/index.html is missing'
@@ -148,7 +175,7 @@ async function check() {
   const frame = openFrame('probe')
   try {
     const started = await starts(frame, 300)
-    if (started) await sleep(400)
+    if (started) await sleep(SETTLE_MS)
     if (frame.errors.length) return frame.errors.join('\n')
     if (!started) return `The page did not call kernel.ready() within ${START_MS / 1000} seconds`
     const deaf = await rehearse(frame, ANSWER_MS)
@@ -156,18 +183,20 @@ async function check() {
     tested = work
     return null
   } finally { closeFrame(frame); localStorage.removeItem(TESTING) }
-}
+})
 
 let boots = 0
 
-async function boot() {
+/** Starts what is live. A version that is new also has to do without an error for a moment. */
+async function boot(isNew = false) {
   const mine = ++boots // the user may pick a version while broken ones are still being tried
   let reason = 'its files are gone'
   if (store.sound(await store.tree('live'))) {
     const frame = openFrame('live')
     const started = await starts(frame, 3000)
+    if (started && isNew) await sleep(SETTLE_MS)
     if (mine !== boots) return closeFrame(frame)
-    if (started) return show(frame)
+    if (started && !(isNew && frame.errors.length)) return show(frame)
     reason = frame.errors.join('\n') || `it did not start within ${START_MS / 1000} seconds`
     closeFrame(frame)
   }
@@ -277,7 +306,7 @@ async function start() {
     return versionsPanel(panelActions)
   }
   if (!await store.tree('live')) await store.plant('Original', await latestSeed())
-  if (localStorage.getItem(TESTING)) {
+  if (localStorage.getItem(TESTING) && !(await navigator.locks.query()).held.some(({ name }) => name === TESTING)) {
     localStorage.removeItem(TESTING)
     notice = 'The last test start never finished: the changed code froze the page, or the page was closed. It did not go live, and is still in the work tree. Look for an endless loop before you apply it again, or call kernel.fs.revert().'
     toast('The last change never finished its test, so it did not go live.')

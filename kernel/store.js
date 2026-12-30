@@ -55,8 +55,9 @@ export const sound = tree => tree instanceof Map && typeof tree.get('app/index.h
 
 const KEEP = 40
 
-/** Makes `files` what runs, as a new version. */
-export const publish = (label, files, names = ['live', 'work']) => everything(async (trees, snapshots, kv) => {
+/** Makes `files` what runs, as a new version. With `tested` only if that is still the draft. */
+export const publish = (label, files, names = ['live', 'work'], tested) => everything(async (trees, snapshots, kv) => {
+  if (tested && changes(tested, await done(trees.get('work'))).length) throw new Error('The files changed since they were tested. Look at them, then apply again.')
   for (const name of names) trees.put(files, name)
   kv.put(await done(snapshots.add({ label, time: Date.now(), tree: files })), 'head')
   const ids = await done(snapshots.getAllKeys())

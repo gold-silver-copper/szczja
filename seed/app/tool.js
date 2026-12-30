@@ -25,13 +25,6 @@ function inOrder() {
   return { wrap, async rest() { for (let now; now !== last;) await (now = last); if (missed) throw missed } }
 }
 
-/** Where `wanted` is in `text` but for its white space, exactly as it stands there. Nothing if it is not there once. */
-function nearly(text, wanted) {
-  const words = wanted.trim().split(/\s+/).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-  const found = [...text.matchAll(new RegExp(words.join('\\s+'), 'g'))]
-  return found.length === 1 ? found[0][0] : undefined
-}
-
 function print(value) {
   if (typeof value === 'string') return value
   if (value instanceof Error) return value.stack?.includes(value.message) ? value.stack : `${value}\n${value.stack ?? ''}` // Firefox leaves the message out
@@ -70,14 +63,7 @@ Return only what you need: files can be long. Look, change, check and apply in s
     })
     const fs = {
       list: wrap(kernel.fs.list), read: wrap(kernel.fs.read), changed: wrap(kernel.fs.changed),
-      write: changing(kernel.fs.write), remove: changing(kernel.fs.remove), revert: changing(kernel.fs.revert, false),
-      edit: changing(async (path, before, next) => {
-        const text = await kernel.fs.read(path)
-        const count = before ? text.split(before).length - 1 : 0
-        const near = !count && before?.trim() && nearly(text, before)
-        if (count !== 1) throw new Error(`That text occurs ${count} times in ${path}, not once. Nothing was changed.${near ? ` It differs only in its white space from this, which you can copy:\n${near}` : ''}`)
-        await kernel.fs.write(path, text.replace(before, () => next))
-      }),
+      write: changing(kernel.fs.write), remove: changing(kernel.fs.remove), revert: changing(kernel.fs.revert, false), edit: changing(kernel.fs.edit),
     }
     const apply = wrap(async note => {
       if (hasFailed) throw new Error('An earlier step of this reply failed, so nothing was applied. Read what went wrong, mend it, and then call apply.')

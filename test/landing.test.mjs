@@ -89,3 +89,44 @@ test('what the user applies by hand goes live', async () => {
   await agentIn(page).locator('#input').press('Enter')
   await page.waitForFunction(red => { const frame = document.querySelector('#stage iframe:not(.waiting)'); return frame && getComputedStyle(frame.contentDocument.body).backgroundColor === red }, RED)
 })
+
+// --- two tabs, and a version that breaks once it is seen
+
+const kernelOf = page => page.evaluateHandle(() => window.szczja.connect(document.querySelector('#stage iframe:not(.waiting)').contentWindow))
+async function openTwo() {
+  const other = await context.newPage()
+  for (const tab of [page, other]) { await tab.goto(`${server.origin}/szczja/`); await agentIn(tab).locator('#input').waitFor() }
+  return [await kernelOf(page), await kernelOf(other), other]
+}
+test('two tabs edit one file and neither edit is lost', async () => {
+  const [one, two] = await openTwo()
+  await Promise.all([
+    one.evaluate(kernel => kernel.fs.edit('app/style.css', '--red: #e08a6a', '--red: #111111')),
+    two.evaluate(kernel => kernel.fs.edit('app/style.css', '--gold: #dcba67', '--gold: #222222')),
+  ])
+  const css = await one.evaluate(kernel => kernel.fs.read('app/style.css'))
+  assert.ok(css.includes('--red: #111111') && css.includes('--gold: #222222'))
+})
+test('what another tab changed since the test is not published', async () => {
+  const [one, two] = await openTwo()
+  await one.evaluate(kernel => kernel.fs.write('app/one.js', '// one'))
+  assert.equal(await one.evaluate(kernel => kernel.check()), null)
+  await two.evaluate(kernel => kernel.fs.write('app/two.js', '// two'))
+  await assert.rejects(one.evaluate(kernel => kernel.commit('One')), /changed since they were tested/)
+  assert.deepEqual(await two.evaluate(kernel => kernel.fs.changed()), ['app/one.js', 'app/two.js'])
+})
+test('a tab that opens during a test takes it for no freeze', async () => {
+  const [one] = await openTwo()
+  await one.evaluate(kernel => kernel.fs.edit('app/main.js', '\nkernel.ready()\n', '\nsetTimeout(kernel.ready, 3000)\n'))
+  const checking = one.evaluate(kernel => kernel.check())
+  await page.locator('#stage iframe.waiting').waitFor({ state: 'attached' })
+  const third = await context.newPage()
+  await third.goto(`${server.origin}/szczja/`)
+  await agentIn(third).locator('#input').waitFor()
+  assert.equal(await third.locator('#toast').textContent(), '')
+  await checking
+})
+test('a new version that breaks right after its start is taken back, and the model is told', async () => {
+  const seen = await wish([step(`await fs.edit('app/main.js', '\\nkernel.ready()\\n', '\\nkernel.ready()\\nif (real) throw new Error("broken once seen")\\n')\nawait apply('Sneaky')`), { text: '<p>I see.</p>' }], () => undefined)
+  assert.ok(seen.results.some(text => /rolled back to "Original"[^]*broken once seen/.test(text)), seen.results.join('\n---\n'))
+})

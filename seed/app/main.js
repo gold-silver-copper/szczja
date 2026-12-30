@@ -205,5 +205,5 @@ kernel.ready()
 
 if (real) {
   if (notice) chat.queue.push(`[kernel] ${notice}`)
-  if (chat.resume) go()
+  if (chat.resume) kernel.shown.then(go)
 }
