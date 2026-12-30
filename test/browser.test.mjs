@@ -258,6 +258,9 @@ test('answers are HTML that cannot do anything', async () => {
   await page.waitForFunction(() => { const { CSS } = document.querySelector('#stage iframe:not(.waiting)').contentWindow; return !CSS.highlights || CSS.highlights.get('string').size }) // coloured once it is open
   await page.screenshot({ path: `shots/${name}-answer-dark.png` })
   await page.screenshot({ path: `shots/${name}-steps-open.png` })
+  await agent().locator('.step').nth(2).locator('summary').click()
+  await page.waitForFunction(() => { const { CSS } = document.querySelector('#stage iframe:not(.waiting)').contentWindow; return !CSS.highlights || !CSS.highlights.get('string').size }) // and no longer
+  await agent().locator('.step').nth(2).locator('summary').click()
   await page.setViewportSize({ width: 390, height: 780 })
   await page.screenshot({ path: `shots/${name}-phone.png` })
   assert.equal(await agent().locator('html').evaluate(root => root.scrollWidth > root.clientWidth), false, 'no sideways scrolling')

@@ -39,7 +39,9 @@ export function createView(log) {
     const { note, code: source } = parseArgs(args)
     const ran = element('code', { textContent: source ?? args })
     const node = element('details', { className: 'step' }, element('summary', { textContent: note ?? 'A step' }), element('pre', {}, ran))
-    node.addEventListener('toggle', () => highlight(ran, 'js'), { once: true }) // few are ever opened
+    // Only while it is open: Safari takes over a second for each frame with long coloured code in a closed one.
+    let fade = () => {}
+    node.ontoggle = () => { fade(); fade = node.open ? highlight(ran, 'js') : () => {} }
     node.dataset.state = 'waiting'
     steps.set(id, node)
     return node

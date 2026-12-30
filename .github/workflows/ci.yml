@@ -39,35 +39,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'shots-${{ matrix.browser }}', path: shots }
-  # For this sprint only: what is slow about long code.
-  profile:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix: { browser: [chromium, webkit] }
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with: { node-version: 24 }
-      - run: npm install --no-save --no-package-lock playwright@1.66.1
-      - run: npx playwright install --with-deps ${{ matrix.browser }}
-      - run: node test/profile.mjs
-        env: { BROWSER: '${{ matrix.browser }}' }
-  # For this sprint only: the same wishes and slips with the code that is live now.
-  baseline:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v7
-        with: { node-version: 24 }
-      - run: git checkout d2d1135 -- kernel seed
-      - run: npm install --no-save --no-package-lock playwright@1.66.1
-      - run: npx playwright install --with-deps chromium
-      - run: node --test test/wishes.test.mjs test/landing.test.mjs
   deploy:
     if: github.event_name == 'push'
     needs: [unit, browser]
