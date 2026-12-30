@@ -239,9 +239,10 @@ async function boot(isNew = false) {
     if (mine !== boots) return
     const frame = openFrame('live', isServed ? head : 'live')
     const started = await starts(frame, 3000)
+    const page = frame.el.contentDocument
     if (started && isNew) await sleep(SETTLE_MS)
     if (mine !== boots) return closeFrame(frame)
-    const isGone = !frame.el.isConnected || !frame.el.contentDocument?.body
+    const isGone = !page?.body || !frame.el.isConnected || frame.el.contentDocument !== page // it may have gone elsewhere
     if (started && !isGone && !(isNew && frame.errors.length)) return show(frame)
     reason = frame.errors.join('\n') || (isGone && started ? 'it removed itself, or the page around it' : '') || `it did not start within ${START_MS / 1000} seconds`
     closeFrame(frame)
