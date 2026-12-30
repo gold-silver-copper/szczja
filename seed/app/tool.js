@@ -59,6 +59,9 @@ export const takeBack = text => text.replace(LIVE, 'Passed the test, but did not
 /** The name the kernel gives a file. */
 const nameOf = path => String(path).split('/').filter(part => part && part !== '.').join('/')
 
+/** The text of every file of the draft, by its name. */
+export const look = async ({ list, read }) => new Map(await Promise.all((await list()).map(async name => [name, await read(name).catch(() => undefined)])))
+
 export const js = {
   name: 'js',
   description: `Run JavaScript in your page: the body of an async function. You get what it returns and logs. In scope, all async:
@@ -74,8 +77,8 @@ Return only what you need: files can be long. Look, change, check and apply in s
     properties: { note: { type: 'string', description: 'What this step does, in a few words' }, code: { type: 'string' } },
   },
   /**
-   * `refuse` is why nothing may be applied now, if so. `told` has the names of the changed files that the model knows
-   * of, and `touch` hears of each one it is about to change. `most` is how many characters to return. `files` are what `after`
+   * `refuse` is why nothing may be applied now, if so. `told` has each file as the model last knew it, see `look`,
+   * and `touch` hears of each one it is about to change. `most` is how many characters to return. `files` are what `after`
    * puts live.
    */
   async run({ code }, { kernel, show, signal, refuse, told, touch, most = LIMIT }) {
@@ -86,22 +89,32 @@ Return only what you need: files can be long. Look, change, check and apply in s
     let files = []
     let did = [] // what it changed, to be told
     let isOver = false
+    const news = new Map() // files as this step shows them, which the model knows once it is over
+    const foreign = new Set() // files that somebody else changed since the model knew them
     const { wrap, rest, close } = inOrder()
+    const { list, read, changed, write, edit, remove, revert } = kernel.fs
+    const textOf = name => read(name).catch(() => undefined)
     const changing = (work, say) => wrap(async (...given) => {
       signal?.throwIfAborted() // code cannot be stopped, but what it still does to the files can
-      if (say) await touch?.(nameOf(given[0])) // first, or a stop in between would forget it
+      const name = say && nameOf(given[0])
+      if (say) await touch?.(name) // first, or a stop in between would forget it
+      if (say && told && !isOver && await textOf(name) !== told.get(name)) {
+        foreign.add(name)
+        if (work === write && !news.has(name)) throw new Error(`Somebody else changed ${name} since you read it, perhaps from another chat. Nothing was written. Read it again first.`)
+      }
       const value = await work(...given)
       after = undefined // what was tested is not what is there now
-      if (!say) did = []
-      else {
-        did.push(say(value, ...given))
-        told?.add(nameOf(given[0]))
+      if (say) did.push(say(value, ...given))
+      else did = []
+      if (told && !isOver) { // what comes later is a surprise to the model too
+        if (say) { told.set(name, await textOf(name)); news.delete(name) }
+        else { told.clear(); news.clear(); foreign.clear(); for (const [name, text] of await look(kernel.fs)) told.set(name, text) }
       }
       return value
     })
-    const { list, read, changed, write, edit, remove, revert } = kernel.fs
     const fs = {
-      list: wrap(list), read: wrap(read), changed: wrap(changed), revert: changing(revert),
+      list: wrap(list), changed: wrap(changed),
+      read: wrap(async path => { const text = await read(path); news.set(nameOf(path), text); return text }), revert: changing(revert),
       write: changing(write, (_, path, text) => `${path} (written, ${text.length} characters)`),
       edit: changing(edit, (line, path) => `${path} (line ${line})`),
       remove: changing(remove, (_, path) => `${path} (removed)`),
@@ -109,17 +122,17 @@ Return only what you need: files can be long. Look, change, check and apply in s
     const apply = wrap(async (note, example) => {
       if (isOver) throw new Error('This step is over, so nothing was applied.')
       if (refuse) throw new Error(`${refuse} Nothing was applied.`)
+      const now = await look(kernel.fs)
       const names = await changed()
       if (!names.length) throw new Error('Nothing has changed, so there is nothing to apply.')
-      const strange = told ? names.filter(name => !told.has(name)) : []
-      for (const name of strange) told.add(name)
-      if (strange.length) throw new Error(`Nothing was applied. The draft also has changes that you did not make: ${strange.join(', ')}. They came while you worked, perhaps from another chat. Look at them. Apply again if they may go live too, or else ask the user.`)
+      if (told) for (const name of new Set([...now.keys(), ...told.keys()])) if (now.get(name) !== told.get(name)) { foreign.add(name); news.set(name, now.get(name)) }
+      if (foreign.size) throw new Error('Nothing was applied, because somebody else changed the draft too.')
       const problem = await kernel.check(example && (async window => {
         const value = await example(window)
         if (value !== true) throw new Error(`It returned this, and not true:\n${clip(print(value), 4000)}`)
       }))
       if (problem) throw new Error(`Rejected. The running version is untouched. The test said:\n${problem}`)
-      after = () => kernel.commit(note, names)
+      after = () => kernel.commit(note, new Map(names.map(name => [name, now.get(name)])))
       files = names
     })
     const log = (...parts) => lines.push(parts.map(print).join(' '))
@@ -137,7 +150,7 @@ Return only what you need: files can be long. Look, change, check and apply in s
         timer = setTimeout(reject, MOST_MS, new Error(`Still running after ${MOST_MS / 1000} seconds`))
         signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
       })])
-    } catch (problem) { problems.push(print(problem)) } finally { isOver = true; clearTimeout(timer); close() }
+    } catch (problem) { problems.push(print(problem)) } finally { isOver = true; clearTimeout(timer); close(); for (const [name, text] of news) told?.set(name, text) }
     signal?.throwIfAborted()
     const error = problems.length > 0
     if (error) after = undefined // also if the apply came first
@@ -146,6 +159,7 @@ Return only what you need: files can be long. Look, change, check and apply in s
       text: [
         clip(lines.join('\n'), Math.min(most, LIMIT)),
         clip(problems.join('\n'), Math.min(most, LIMIT)),
+        foreign.size && `You did not make all changes to ${[...foreign].join(', ')}. Others came while you worked, perhaps from another chat. Look at them. Apply if they may go live too, or else ask the user.`,
         after && `${LIVE} Changed: ${files.join(', ')}`,
         isDraft && `Changed: ${did.join(', ')}. This is in your draft. The user sees nothing of it until ${error ? 'you have mended what failed and call' : 'you call'} await apply(note).`,
       ].filter(Boolean).join('\n') || 'Done. Nothing was returned.',

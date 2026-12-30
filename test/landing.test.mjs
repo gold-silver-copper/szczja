@@ -1,6 +1,7 @@
 // Whether a change that was asked for arrives, although the model makes a slip that weak ones make. Each model here
 // slips once, and after that does what it is told in so many words. If it is told nothing, the change is lost.
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { after, afterEach, before, beforeEach, test } from 'node:test'
 import playwright from 'playwright'
 import { agentIn, atRest, connectTo, serve } from './server.mjs'
@@ -112,7 +113,7 @@ test('what another tab changed since the test is not published, and not lost', a
   await one.evaluate(kernel => kernel.fs.write('app/one.js', '// one'))
   assert.equal(await one.evaluate(kernel => kernel.check()), null)
   await two.evaluate(kernel => kernel.fs.write('app/two.js', '// two'))
-  await one.evaluate(kernel => kernel.commit('One', ['app/one.js']))
+  await one.evaluate(kernel => kernel.commit('One', new Map([['app/one.js', '// one']])))
   assert.deepEqual(await two.evaluate(kernel => kernel.fs.changed()), ['app/two.js'])
 })
 test('what another tab changed just before the test is not published unseen', async () => {
@@ -120,7 +121,7 @@ test('what another tab changed just before the test is not published unseen', as
   await one.evaluate(kernel => kernel.fs.write('app/one.js', '// one'))
   await two.evaluate(kernel => kernel.fs.write('app/two.js', '// two')) // the model was told of one.js only
   assert.equal(await one.evaluate(kernel => kernel.check()), null)
-  await assert.rejects(one.evaluate(kernel => kernel.commit('One', ['app/one.js'])), /did not make: app\/two\.js/)
+  await assert.rejects(one.evaluate(kernel => kernel.commit('One', new Map([['app/one.js', '// one']]))), /did not make: app\/two\.js/)
   assert.deepEqual(await two.evaluate(kernel => kernel.fs.changed()), ['app/one.js', 'app/two.js'])
 })
 test('a tab that opens during a test takes it for no freeze', async () => {
@@ -211,7 +212,7 @@ test('what another chat changes meanwhile is not published unseen', async () => 
   await agentIn(page).locator('#input').fill('Make it red')
   await agentIn(page).getByRole('button', { name: 'Send' }).click()
   await atRest(page, server.mock, 'Make it red - szczja')
-  assert.match(refused, /Nothing was applied\. The draft also has changes that you did not make: app\/theirs\.js/)
+  assert.match(refused, /Nothing was applied[^]*You did not make all changes to app\/theirs\.js/)
   assert.deepEqual(await draftOf(), [])
 })
 test('a broken version goes back to the one it replaced, not to the newest of the others', async () => {
@@ -315,6 +316,8 @@ test('a version whose example works goes live', async () => {
   assert.equal(await agentIn(page).locator('#input').inputValue(), 'one two three', 'the example typed into the real page')
 })
 for (const [what, example, expected] of [
+  ['throws without a message', '() => { throw new Error() }', /did not work:\nError/],
+  ['sets off what fails a moment later', '(window) => { window.eval("setTimeout(() => nothing.at.all, 100)"); return true }', /did not work:\n.*nothing/],
   ['throws', "() => { throw new Error('no fox here') }", /did not work:\nno fox here/],
   ['breaks the page', '(window) => { window.eval("setTimeout(() => nothing.at.all)"); return new Promise(resolve => setTimeout(resolve, 200, true)) }', /did not work:\n.*nothing/],
   ['never ends', '() => new Promise(() => {})', /longer than 10 seconds/],
@@ -335,18 +338,154 @@ test('what an example keeps is found again there, and never here', async () => {
   assert.deepEqual(real, [undefined, 1])
 })
 test('an example starts at the start page, and a chat it opens is opened there only', async () => {
+  await wish([{ text: '<p>The older chat.</p>' }], () => undefined)
   const example = `async ({ document }) => {
     const pause = () => new Promise(resolve => setTimeout(resolve, 500))
     const home = document.body.classList.contains('home')
-    const link = document.querySelector('#chats a')
-    const title = link.textContent
-    link.click()
+    const links = [...document.querySelectorAll('#chats a')]
+    links.at(-1).click()
     await pause()
-    return home && title === 'Make it red' && !document.body.classList.contains('home') && document.querySelector('#log h2').textContent === title
+    return home && links.length === 2 && !document.body.classList.contains('home') && document.querySelector('#log').textContent.includes('The older chat.')
   }`
-  let place
-  const seen = await wish([step(`${EDIT}\nawait apply('Red', ${example})`)], () => { place = page.url(); return undefined })
+  const seen = await wish([step(`${EDIT}\nawait apply('Red', ${example})`)], () => undefined, { again: true })
   assert.ok(seen.isRed, seen.results.slice(1).join('\n---\n'))
-  assert.equal(page.url(), place)
-  assert.equal(await agentIn(page).getByRole('heading', { name: 'Make it red' }).count(), 1)
+  const [newest] = await (await kernelOf(page)).evaluate(kernel => kernel.kv.get('chats'))
+  assert.equal(new URL(page.url()).hash, `#${newest.id}`, 'the real page went to the other chat')
+})
+
+// --- what a third review found
+
+/** A wish in one tab. `meddle` runs in another before the model is asked for the reply of that number. */
+async function wishWhile(replies, number, meddle) {
+  let at = 0
+  const heard = []
+  const [, other] = await openTwo()
+  await connectTo(server.origin, page)
+  server.mock.think = async messages => {
+    heard.push(told(messages))
+    if (at === number) await other.evaluate(meddle)
+    return replies[at++] ?? { text: '<p>Done.</p>' }
+  }
+  await agentIn(page).locator('#input').fill('Make it red')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await atRest(page, server.mock, 'Make it red - szczja')
+  return heard
+}
+const liveCss = () => page.evaluate(() => fetch('./vfs/live/app/style.css').then(response => response.text()))
+const EDIT_GOLD = kernel => kernel.fs.edit('app/style.css', '--gold: #dcba67', '--gold: #222222')
+
+test('what another chat changed in the same file is not published unseen', async () => {
+  const heard = await wishWhile([step(EDIT), step("await apply('Red')"), { text: '<p>Hm.</p>' }], 1, EDIT_GOLD)
+  const css = await liveCss()
+  assert.ok(heard.some(text => /Nothing was applied[^]*You did not make all changes to app\/style\.css/.test(text)), heard.join('\n---\n'))
+  assert.ok(!css.includes('#222222') && !css.includes(RED))
+})
+test('a second apply in the same step does not get round that', async () => {
+  await wishWhile([step(EDIT), step("await apply('Red').catch(() => {})\nawait apply('Red')"), { text: '<p>Hm.</p>' }], 1, EDIT_GOLD)
+  assert.ok(!(await liveCss()).includes('#222222'))
+})
+test('a file that somebody else changed is not written over by a model that did not read it again', async () => {
+  const heard = await wishWhile([step("return (await fs.read('app/style.css')).length"), step("await fs.write('app/style.css', 'body {}')"), { text: '<p>Hm.</p>' }], 1, EDIT_GOLD)
+  assert.ok(heard.some(text => /Somebody else changed app\/style\.css since you read it/.test(text)), heard.join('\n---\n'))
+  assert.ok((await (await kernelOf(page)).evaluate(kernel => kernel.fs.read('app/style.css'))).includes('#222222'))
+})
+test('the version that a new one replaces is kept, however old it is', async () => {
+  await page.goto(`${server.origin}/szczja/`)
+  await agentIn(page).locator('#input').waitFor()
+  const [old, labels] = await page.evaluate(async () => {
+    const store = await import('./kernel/store.js')
+    const files = await store.tree('live')
+    for (let i = 0; i < 45; i++) await store.plant(`v${i}`, files)
+    const old = (await store.versions()).at(-2)
+    await store.restore(old.id)
+    await store.promote('New', await store.freeze())
+    return [old.label, (await store.versions()).map(({ label }) => label)]
+  })
+  assert.ok(labels.includes(old) && labels.includes('Original') && labels[0] === 'New', labels.join())
+})
+test('a service worker from before does not make versions look broken', async () => {
+  try {
+    server.mock.worker = (await readFile('sw.js', 'utf8')).replace("/^\\d+$/.test(name)", 'false')
+    assert.match(server.mock.worker, /isVersion = false/)
+    await page.goto(`${server.origin}/szczja/`)
+    await agentIn(page).locator('#input').waitFor()
+    await page.reload()
+    await agentIn(page).locator('#input').waitFor()
+    await page.locator('#history').click()
+    assert.equal(await page.locator('dialog li', { hasText: '(current)' }).locator('b').textContent(), 'Original')
+    assert.equal(await page.locator('#toast').textContent(), '')
+  } finally { server.mock.worker = null }
+})
+
+/** Imports the present files with `more`, over a draft with a file of its own. */
+async function importWith(more) {
+  await page.goto(`${server.origin}/szczja/`)
+  await agentIn(page).locator('#input').waitFor()
+  const files = await (await kernelOf(page)).evaluate(async kernel => {
+    const files = {}
+    for (const path of await kernel.fs.list()) files[path] = await kernel.fs.read(path)
+    await kernel.fs.write('app/mine.js', '// mine')
+    return files
+  })
+  page.on('dialog', dialog => dialog.accept().catch(() => {}))
+  await page.locator('#history').click()
+  await page.locator('dialog input[type=file]').setInputFiles({ name: 'fox.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ szczja: 1, files: { ...files, ...more(files) } })) })
+}
+test('an import is tested with its own files, and leaves the draft alone', async () => {
+  await importWith(files => ({ 'app/fox.txt': 'fox', 'app/main.js': files['app/main.js'].replace('\nkernel.ready()\n', "\ndocument.title = await kernel.fs.read('app/fox.txt').catch(error => { if (!real) throw error })\nkernel.ready()\n") }))
+  await page.locator('#history:enabled').waitFor()
+  await page.waitForFunction(() => fetch('./vfs/live/app/fox.txt').then(({ ok }) => ok))
+  await agentIn(page).locator('#input').waitFor()
+  assert.deepEqual(await draftOf(), ['app/mine.js'])
+})
+test('an import that never finishes its test is not taken for the draft', async () => {
+  await importWith(files => ({ 'app/main.js': files['app/main.js'].replace('\nkernel.ready()\n', '\nawait new Promise(() => {})\n') }))
+  await page.locator('#stage iframe.waiting').waitFor({ state: 'attached' })
+  await page.reload()
+  await page.getByText('The last import never finished its test').waitFor()
+  await agentIn(page).locator('#input').waitFor()
+  assert.deepEqual(await draftOf(), ['app/mine.js'])
+})
+
+const SLOW = "await fs.edit('app/main.js', '\\nkernel.ready()\\n', '\\nawait new Promise(resolve => setTimeout(resolve, 2000))\\nkernel.ready()\\n')\nawait apply('Slow')"
+const starting = () => page.locator('#stage iframe.waiting[title=Agent]').waitFor({ state: 'attached' })
+test('a message that is stopped while the new version starts is not sent', async () => {
+  let at = 0
+  server.mock.think = () => [step(SLOW)][at++] ?? { text: '<p>Done.</p>' }
+  await page.goto(`${server.origin}/szczja/`)
+  await agentIn(page).locator('#input').waitFor()
+  await connectTo(server.origin, page)
+  await agentIn(page).locator('#input').fill('Be slow')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await starting()
+  await agentIn(page).locator('#input').fill('one more thing')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await agentIn(page).getByRole('button', { name: 'Stop' }).click()
+  await page.locator('#stage iframe.waiting').waitFor({ state: 'detached' })
+  await atRest(page, server.mock, 'Be slow - szczja')
+  assert.equal(server.mock.requests.length, 1)
+  assert.equal(await agentIn(page).locator('#input').inputValue(), 'one more thing')
+})
+test('a message that is sent while a version applied by hand starts is answered', async () => {
+  server.mock.think = () => ({ text: '<p>Hello.</p>' })
+  await page.goto(`${server.origin}/szczja/`)
+  await agentIn(page).locator('#input').waitFor()
+  await connectTo(server.origin, page)
+  await agentIn(page).locator('#input').fill(`! ${SLOW}`)
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await starting()
+  await agentIn(page).locator('#input').fill('are you there')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await agentIn(page).getByText('Hello.').waitFor()
+  assert.equal(server.mock.requests.at(-1).messages.at(-1).content, 'are you there')
+})
+test('a version applied by hand that is taken back is not said to be live', async () => {
+  await page.goto(`${server.origin}/szczja/`)
+  await agentIn(page).locator('#input').waitFor()
+  await connectTo(server.origin, page)
+  await agentIn(page).locator('#input').fill("! await fs.edit('app/main.js', '\\nkernel.ready()\\n', '\\nkernel.ready()\\nif (real) throw new Error(\"broken once seen\")\\n'); await apply('Sneaky')")
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await page.getByText('Went back to “Original”').waitFor()
+  await agentIn(page).getByText('did not go live').waitFor()
+  assert.equal(await agentIn(page).getByText('and went live').count(), 0)
 })

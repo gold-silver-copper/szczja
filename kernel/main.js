@@ -25,6 +25,7 @@ function nearly(text, wanted) {
 let accounts
 let tested = null // the copy that last passed
 let notice = null
+let undone = false // the version that was just applied did not stay
 
 const frameOf = win => [...frames].find(frame => frame.el.contentWindow === win)
 
@@ -46,6 +47,7 @@ const placeOf = ({ hash }) => decodeURIComponent(hash.slice(1))
 
 function api(frame) {
   const probe = frame.mode === 'probe'
+  const draft = probe ? 'test' : 'work'
   const readOnly = () => { if (probe) throw new Error('This is a test start; nothing may be changed from it') }
   return {
     mode: frame.mode,
@@ -55,10 +57,12 @@ function api(frame) {
     shown: frame.shown,
     /** What the kernel has to tell the agent, once. */
     takeNotice() { if (probe) return null; const text = notice; notice = null; return text },
+    /** Whether the version that was applied last did not stay, which the notice explains. */
+    wasUndone: () => !probe && undone,
     fs: {
-      list: async () => [...(await store.tree('work')).keys()].sort(),
+      list: async () => [...(await store.tree(draft)).keys()].sort(),
       async read(path) {
-        const text = (await store.tree('work')).get(store.normalise(path))
+        const text = (await store.tree(draft)).get(store.normalise(path))
         if (text === undefined) throw new Error(`No such file: ${path}`)
         return text
       },
@@ -116,10 +120,11 @@ function api(frame) {
     signIn: () => { readOnly(); return signInPanel(accounts) },
     /** Starts the edited code out of sight. Returns null, or what went wrong. `example` gets its window, and throws if something is not as it should be. */
     async check(example) { readOnly(); return check(undefined, example) },
-    /** Runs exactly the code that `check` passed, as a new version, if it changes only the `expected` files. Replaces the calling page. */
+    /** Runs exactly the code that `check` passed, as a new version, if it is what `expected` says: the text of each changed file. Replaces the calling page. */
     async commit(label, expected) {
       readOnly()
       if (!tested) throw new Error('Nothing has passed a test. Call check first.')
+      undone = false
       await store.promote(String(label || 'Untitled change').slice(0, 120), tested, expected)
       tested = null
       await boot(true)
@@ -180,8 +185,8 @@ async function bringHome(frame) {
   const page = frame.el.contentWindow
   const go = place => { frame.place = place; page.dispatchEvent(new Event('hashchange')) }
   page.addEventListener('click', event => {
-    const link = event.target.closest?.('a[href]')
-    if (!link) return
+    const link = event.composedPath().find(({ localName, href }) => localName === 'a' && href)
+    if (!link || link.pathname === page.location.pathname) return
     event.preventDefault()
     if (link.pathname === location.pathname && link.origin === location.origin) go(placeOf(link))
   }, true)
@@ -195,7 +200,7 @@ const check = (tree, example) => navigator.locks.request(TESTING, async () => {
   tested = null
   const trial = await store.freeze(tree)
   if (!trial.files.has('app/index.html')) return 'app/index.html is missing'
-  try { localStorage.setItem(TESTING, '1') } catch {} // it may be full
+  try { localStorage.setItem(TESTING, tree ? 'import' : 'draft') } catch {} // it may be full
   const frame = openFrame('probe', 'test')
   try {
     const started = await starts(frame, 300)
@@ -207,10 +212,13 @@ const check = (tree, example) => navigator.locks.request(TESTING, async () => {
     if (example) {
       await bringHome(frame)
       const wrong = await Promise.race([
-        (async () => example(frame.el.contentWindow))().then(() => null, error => error?.message ?? String(error)),
+        (async () => {
+          await example(frame.el.contentWindow)
+          await sleep(SETTLE_MS) // what it set off may fail a moment later
+        })().then(() => null, error => error?.message || String(error || 'It threw something without a message.')),
         sleep(EXAMPLE_MS).then(() => `It took longer than ${EXAMPLE_MS / 1000} seconds. It gets a window, and cannot use fs or apply.`),
       ])
-      if (frame.errors.length || wrong) return ['It starts and answers, but your example did not work:', wrong, ...frame.errors].filter(Boolean).join('\n')
+      if (frame.errors.length || wrong !== null) return ['It starts and answers, but your example did not work:', wrong, ...frame.errors].filter(Boolean).join('\n')
     }
     tested = trial
     return null
@@ -225,7 +233,10 @@ async function boot(isNew = false) {
   const head = await store.get('head')
   let reason = 'its files are gone'
   if (store.sound(await store.tree('live'))) {
-    const frame = openFrame('live', head)
+    // A service worker of before may not know versions by their number, and must not make them look broken.
+    const isServed = await fetch(`./vfs/${head}/app/index.html`).then(({ ok }) => ok, () => false)
+    if (mine !== boots) return
+    const frame = openFrame('live', isServed ? head : 'live')
     const started = await starts(frame, 3000)
     if (started && isNew) await sleep(SETTLE_MS)
     if (mine !== boots) return closeFrame(frame)
@@ -235,7 +246,11 @@ async function boot(isNew = false) {
   }
   if (mine !== boots) return
   const step = await store.stepBack(head)
-  if (step?.isLate) return boot() // another tab put something else live meanwhile
+  undone = isNew
+  if (step?.isLate) { // another tab put something else live meanwhile
+    if (isNew) notice = `The version you applied failed to start, and another one is live now. The reason: ${reason}`
+    return boot()
+  }
   if (!step) {
     say('The agent did not start. Open Versions to restore or reset it.')
     return versionsPanel(panelActions, reason)
@@ -342,8 +357,9 @@ async function start() {
     return isMarked
   })
   if (wasLeft) {
-    notice = 'The last test start never finished: the changed code froze the page, or the page was closed. It did not go live, and is still in the work tree. Look for an endless loop before you apply it again, or call kernel.fs.revert().'
-    toast('The last change never finished its test, so it did not go live.')
+    notice = wasLeft === 'import' ? 'The user imported a version, and its test start never finished: it froze the page, or the page was closed. It did not go live. Your draft has nothing to do with it.'
+      : 'The last test start never finished: the changed code froze the page, or the page was closed. It did not go live, and is still in the work tree. Look for an endless loop before you apply it again, or call kernel.fs.revert().'
+    toast(`The last ${wasLeft === 'import' ? 'import' : 'change'} never finished its test, so it did not go live.`)
   }
   await boot()
   if (accounts.event?.kind === 'new') welcome()

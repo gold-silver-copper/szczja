@@ -63,7 +63,8 @@ test('A, B, A: what ships is what was tested', async () => {
   const { verdict, tested } = await testWhile(() => put('B', 'B'), () => put('A', 'A'))
   const shipped = verdict === 'passed' ? await ship() : {}
   say('A-B-A', { verdict: verdict.slice(0, 90), tested, ...shipped })
-  if (shipped.ran) assert.equal(shipped.ran, tested, 'it runs other code than was tested')
+  assert.equal(shipped.ran, 'AA')
+  assert.equal(tested, 'AA', 'it runs other code than was tested')
 })
 test('A, B, A: a tree that never existed is not tested', async () => {
   const { tested } = await testWhile(() => put('B', 'B'), () => put('A', 'A'))
@@ -97,7 +98,8 @@ test('a draft that is thrown away during its test does not undo the version late
   const { verdict } = await testWhile(() => {}, () => two.evaluate(kernel => kernel.fs.revert()))
   const shipped = verdict === 'passed' ? await ship() : {}
   say('revert', { verdict: verdict.slice(0, 90), ...shipped, left: await changed() })
-  if (shipped.ran) assert.deepEqual(await changed(), [])
+  assert.equal(shipped.ran, 'AA')
+  assert.deepEqual(await changed(), [])
 })
 test('a version that went live since the test is not undone', async () => {
   const passes = kernel => kernel.check()

@@ -3,7 +3,7 @@ import { dress } from './cloth.js'
 import { contextSize } from './compact.js'
 import { cutName } from './name.js'
 import { systemPrompt } from './prompt.js'
-import { js, takeBack } from './tool.js'
+import { js, look, takeBack } from './tool.js'
 import { createView, element } from './view.js'
 
 const kernel = parent.szczja.connect(window)
@@ -14,6 +14,7 @@ const view = createView($('log'))
 
 let chat
 let running = null
+let isLeaving = false // you applied a version by hand, and it is about to replace this page
 let model = null // the chosen one
 
 // --- chats: each has its own address, and the address without one is the start page
@@ -101,9 +102,9 @@ async function showModels() {
 
 const DOING = { waiting: 'Waiting for the model', thinking: 'Thinking', writing: 'Writing', coding: 'Writing code', working: 'Running' }
 
-/** Adds what was said to the chat. */
-async function record(text) {
-  const entry = { role: 'user', text }
+/** Adds what was said to the chat, with the `files` it put live, if any. */
+async function record(text, files) {
+  const entry = { role: 'user', text, ...files && { files } }
   chat.transcript.push(entry)
   follow(() => view.entry(entry))
   await save(chat)
@@ -113,7 +114,7 @@ async function go() {
   const [mine, began, controller] = [chat, performance.now(), new AbortController()]
   const { signal } = running = controller
   const here = work => (...args) => { if (chat === mine) work(...args) }
-  const recorded = Promise.all(mine.queue.splice(0).map(record)) // now, so that you see it even if the model cannot be reached
+  const recorded = Promise.all(mine.queue.splice(0).map(text => record(text))) // now, so that you see it even if the model cannot be reached
   let doing
   const tell = () => { $('status').textContent = `${doing} ${Math.round((performance.now() - began) / 1000)}s${mine.queue.length ? ` · ${mine.queue.length} queued` : ''}` }
   const state = here((name, detail = '') => { document.body.dataset.state = name; doing = `${DOING[name]} ${detail}`; tell() })
@@ -123,10 +124,11 @@ async function go() {
     await recorded
     const { selected, effort } = await kernel.llm.models()
     if (!selected) throw new Error('This account has no usable models.')
+    const told = await look(kernel.fs) // first, so that what comes between is noticed
     const changed = await kernel.fs.changed()
     await navigator.locks.request(lockOf(mine), { signal }, async () => run({
       chat: mine, llm: kernel.llm, model: selected.id, effort, window: selected.context, signal,
-      system: systemPrompt(await kernel.fs.list(), changed), tools: [js], context: { kernel, show, told: new Set(changed) }, save: () => save(mine),
+      system: systemPrompt(await kernel.fs.list(), changed), tools: [js], context: { kernel, show, told }, save: () => save(mine),
       on: {
         state,
         thinking: here(delta => follow(() => view.thinking(delta))),
@@ -145,16 +147,24 @@ async function go() {
 /** "! code" runs JavaScript yourself. The model sees it with your next message. */
 async function runMine(source) {
   const code = /^(return|const|let|for|if|throw)\b|;|\n/.test(source) ? source : `return (${source}\n)`
-  const { text, after } = await js.run({ code }, { kernel, show, refuse: running && 'The agent is at work. Apply once it is done.' })
+  const { text, after, files } = await js.run({ code }, { kernel, show, refuse: running && 'The agent is at work. Apply once it is done.' })
   if (running) { // it may have begun meanwhile
     chat.queue.push(`! ${source}\n${takeBack(text)}`) // never between a step and its result
     if (after) note('Nothing was applied, because the agent is at work.', 'error')
+    if (chat.resume || isLeaving) await save(chat)
     return
   }
-  await record(`! ${source}\n${text}`)
-  try { await after?.() } catch (error) {
-    chat.transcript.at(-1).text = takeBack(chat.transcript.at(-1).text)
+  await record(`! ${source}\n${text}`, files)
+  if (!after) return
+  running = new AbortController() // nothing else may begin in a page that is about to go
+  isLeaving = true
+  try { await after() } catch (error) {
+    running = null
+    isLeaving = chat.resume = false
+    notLive(chat)
+    await draw()
     await record(`[kernel] The new version did not go live: ${error.message}`)
+    if (chat.queue.length) await go()
   }
 }
 
@@ -166,7 +176,7 @@ async function submit(text) {
   if (!kernel.llm.status().signedIn) { back(); return kernel.signIn() }
   chat.queue.push(text)
   if (!running) await go()
-  else if (chat.resume) await save(chat) // the next version of this page is on its way, and takes it over
+  else if (chat.resume || isLeaving) { chat.resume = true; await save(chat) } // the next version of this page is on its way, and takes it over
 }
 
 /** Stops, and gives back the messages that were still waiting. */
@@ -177,6 +187,7 @@ function stop() {
   chat.queue = chat.queue.filter(text => text.startsWith('! '))
   input.value = [...mine, input.value].filter(Boolean).join('\n')
   keepDraft()
+  if (chat.resume) { chat.resume = false; save(chat) } // or the next version would go on
 }
 
 // --- the message box. What you have not sent yet survives a reload and a new version.
@@ -209,16 +220,20 @@ addEventListener('account', showModels)
 await openChat()
 showModels()
 const notice = kernel.takeNotice()
-if (notice && chat.resume) { notLive(chat); await draw() }
+if (kernel.wasUndone()) { notLive(chat); await save(chat); await draw() }
 cutName($('name'))
 kernel.ready()
 
 if (real) {
   if (notice) chat.queue.push(`[kernel] ${notice}`)
   kernel.shown.then(async () => {
-    if (!chat.resume) return
-    const { queue } = await kernel.kv.get('chat:' + chat.id)
-    chat.queue.push(...queue.slice(chat.queue.length - (notice ? 1 : 0))) // what you sent while this version was started
-    go()
+    const saved = await kernel.kv.get('chat:' + chat.id)
+    if (!saved || running) return
+    // What you sent or stopped in the old version while this one was started.
+    chat.queue = [...notice ? [`[kernel] ${notice}`] : [], ...saved.queue]
+    chat.resume = saved.resume
+    if (!input.value) input.value = sessionStorage.getItem('szczja.draft') ?? ''
+    if (chat.resume) go()
+    else showPlace()
   })
 }
