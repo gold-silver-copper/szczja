@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>szczja</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <div id="field" aria-hidden="true"></div>
+  <h1 id="intro" aria-label="A coding agent that is this page"><pre id="logo" aria-hidden="true"></pre></h1>
+  <main id="log"></main>
+  <form id="composer">
+    <p id="status" role="status"></p>
+    <textarea id="input" rows="1" aria-label="Message" placeholder="What should I become?" required autofocus></textarea>
+    <p>
+      <select id="models" aria-label="Model" hidden></select>
+      <select id="efforts" aria-label="Effort" hidden></select>
+      <small id="context"></small>
+      <button id="stop" type="button">Stop</button>
+      <button id="send">Send ↵</button>
+    </p>
+  </form>
+  <ul id="chats" aria-label="Earlier chats"></ul>
+</body>
+</html>

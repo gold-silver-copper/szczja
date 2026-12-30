@@ -1,0 +1,85 @@
+/* A phosphor screen. Everything is text, and the green is szczja being alive. */
+:root {
+  color-scheme: dark;
+  --back: #030909; --card: #061211; --tint: #0c211d; --line: #21483e;
+  --text: #d4f7e9; --grey: #92bbae; --fox: #56ffb0; --red: #ff9589;
+  font: 15px/1.65 "DejaVu Sans Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { display: flex; flex-direction: column; min-height: 100dvh; max-width: 50rem; margin: auto; padding: 0 1rem; background: var(--back); color: var(--text); overflow-wrap: anywhere; }
+button, select, textarea { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
+button, select, summary { cursor: pointer; }
+:focus-visible { outline: 1px solid var(--fox); outline-offset: 3px; }
+option { background: var(--card); }
+pre { margin: 0; white-space: pre-wrap; }
+code, pre { font: .84rem/1.6 "DejaVu Sans Mono", Menlo, Consolas, monospace; }
+a:any-link { color: #72eade; text-underline-offset: .2em; }
+
+/* --- the light, and the name in it */
+
+#field { position: fixed; inset: 0; z-index: -1; overflow: hidden; white-space: pre; user-select: none; font: 1vw/1 monospace; color: #37eb9b; opacity: .13; transition: opacity 1s; contain: strict; }
+body[data-state] #field { opacity: .22; }
+.home #field { opacity: .42; }
+#intro { display: none; margin: 26vh auto 2.5rem; }
+.home #intro { display: block; }
+#logo { white-space: pre; font: italic 700 min(2.9vw, 25px)/.95 monospace; color: var(--fox); text-shadow: 0 .12em #007755, 0 0 1em #0f94; }
+
+/* --- the message box */
+
+#composer { position: sticky; bottom: 1rem; margin: auto 0 1rem; padding: .9rem 1.1rem .6rem; background: var(--card); border: 1px solid var(--line); box-shadow: 0 0 0 1rem var(--back); }
+#composer:focus-within { border-color: var(--fox); }
+.home #composer { position: static; margin: 0; box-shadow: none; }
+#composer p { display: flex; align-items: center; gap: .9rem; margin: .6rem 0 0; font-size: .8rem; color: var(--grey); }
+#composer #status { margin: 0 0 .5rem; color: var(--fox); }
+#input { display: block; width: 100%; max-height: 40dvh; resize: none; outline: 0; field-sizing: content; caret-color: var(--fox); }
+#input::placeholder { color: var(--grey); }
+select { max-width: 45%; }
+#composer :is(select, button):hover, #chats a:hover { color: var(--fox); }
+#context { margin-right: auto; }
+#send { color: var(--fox); font-weight: 700; }
+body:not([data-state]) :is(#status, #stop) { display: none; }
+
+#chats { display: none; margin: 1.5rem 0 3rem; padding: 0 1.1rem; list-style: none; font-size: .88rem; }
+.home #chats { display: block; }
+#chats a { display: block; width: fit-content; max-width: 100%; padding: .2rem .4rem; margin-left: -.4rem; background: #030909cc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--grey); text-decoration: none; }
+
+/* --- the chat */
+
+#log section { padding: 1.4rem 0; background: #030909e0; }
+#log section > * { margin: 0 0 .9rem; }
+#log h2 { font-size: 1rem; font-weight: 600; white-space: pre-wrap; color: var(--fox); }
+#log h2::before { content: "> "; }
+.answer > :first-child { margin-top: 0; }
+.answer > :last-child { margin-bottom: 0; }
+.answer.live > :last-child::after { content: "█"; color: var(--fox); }
+.answer :is(h1, h2, h3, h4) { font-size: 1rem; }
+.answer table { border-collapse: collapse; border: 0; }
+.answer :is(th, td) { padding: .35rem 1.2rem .35rem 0; border: 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.answer :not(pre) > code { padding: .1em .35em; background: var(--tint); }
+.code { position: relative; margin: .9rem 0; }
+.code pre, .step pre { padding: .7rem 1rem; background: var(--tint); }
+.copy { position: absolute; top: .4rem; right: .8rem; font-size: .75rem; color: var(--grey); }
+figure { margin: 0; }
+.note, .thought, .output { color: var(--grey); font-size: .88rem; }
+.thought p { margin: .3rem 0 0; white-space: pre-wrap; }
+.error { color: var(--red); }
+
+#log .step { margin: 0; font-size: .88rem; }
+#log .step + :not(.step) { margin-top: .9rem; }
+.step summary { display: flex; gap: .7rem; list-style: none; }
+.step summary::-webkit-details-marker { display: none; }
+.step summary:hover { background: var(--tint); }
+.step summary::before { content: "·"; color: var(--grey); }
+.step[data-state=running] summary::before { content: "▸"; color: var(--fox); }
+.step[data-state=done] summary::before { content: "✓"; color: var(--fox); }
+.step[data-state=failed] summary::before { content: "✗"; color: var(--red); }
+.step time { margin-left: auto; color: var(--grey); }
+.step pre { max-height: 24rem; overflow: auto; margin: .4rem 0 .6rem 1.4rem; }
+
+::highlight(comment) { color: var(--grey); }
+::highlight(string) { color: #62efad; }
+::highlight(keyword) { color: #a5ffbf; }
+::highlight(value) { color: #ddf498; }
+::highlight(name) { color: #72eade; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
