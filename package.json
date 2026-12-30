@@ -1,22 +1,10 @@
 {
   "name": "szczja",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.2.0",
+  "description": "A coding agent that lives in a web page and rewrites itself",
   "license": "MIT",
-  "description": "Models, voice and agents as plain ES modules, in browsers, Node, Bun and Deno",
   "type": "module",
-  "exports": {
-    ".": "./src/index.js",
-    "./node-store": "./src/host/node-store.js",
-    "./browser-store": "./src/host/browser-store.js",
-    "./browser-audio": "./src/host/browser-audio.js",
-    "./worker-tool": "./src/host/worker-tool.js",
-    "./app": "./src/app/supervisor.js",
-    "./app/frame-stage": "./src/app/frame-stage.js",
-    "./app/port": "./src/app/port.js",
-    "./companion": "./companion/handle.js"
-  },
-  "bin": { "szczja": "companion/serve.js" },
-  "scripts": { "test": "node test/run.js" },
-  "engines": { "node": ">=22" }
+  "bin": { "szczja": "szczja.js" },
+  "files": ["szczja.js", "index.html", "sw.js", "kernel", "seed"],
+  "engines": { "node": ">=20" }
 }

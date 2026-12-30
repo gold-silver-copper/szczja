@@ -7,28 +7,15 @@ permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  runtimes:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-        run: ['node test/run.js', 'bun test/run.js', 'deno run -A test/run.js']
-        include:
-          - { os: windows-latest, run: 'node test/run.js' }
-          - { os: macos-latest, run: 'node test/run.js' }
+  unit:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
-        with: { node-version: 22 }
-      - if: startsWith(matrix.run, 'bun')
-        uses: oven-sh/setup-bun@v2
-      - if: startsWith(matrix.run, 'deno')
-        uses: denoland/setup-deno@v2
-      - run: ${{ matrix.run }}
+        with: { node-version: 24 }
+      - run: node --test test/unit.test.mjs test/local.test.mjs
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -38,80 +25,44 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
-        with: { node-version: 22 }
+        with: { node-version: 24 }
       - run: npm install --no-save --no-package-lock playwright@1.66.1
-      # Its downloads sometimes hang, so it gets a second try, which has to wait for what the first left running.
-      - run: echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait
-      - run: timeout 180 npx playwright install --with-deps ${{ matrix.browser }} || timeout 300 npx playwright install --with-deps ${{ matrix.browser }}
-      - if: matrix.browser == 'firefox' # without a sound device its audio never starts
-        run: |
-          sudo apt-get install -y pulseaudio pulseaudio-utils
-          pulseaudio --start --exit-idle-time=-1
-          pactl load-module module-null-sink sink_name=nowhere
-          pactl set-default-sink nowhere
-      - run: node test/browser.mjs
-        timeout-minutes: 6
-        env: { BROWSER: '${{ matrix.browser }}' }
-      - if: always()
-        run: node test/frozen.mjs
-        timeout-minutes: 4
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: sh .github/stamp.sh ${GITHUB_SHA}
+      - run: node --test test/browser.test.mjs
         env: { BROWSER: '${{ matrix.browser }}' }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'shots-${{ matrix.browser }}', path: shots }
-  site:
+  deploy:
+    if: github.event_name == 'push'
+    needs: [unit, browser]
     runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: '${{ steps.pages.outputs.page_url }}' }
     steps:
       - uses: actions/checkout@v7
-      - name: Stage the scripted demo without the companion
-        run: |
-          mkdir _site
-          cp -R app src _site/
-          echo '<!doctype html><meta charset="utf-8"><title>szczja</title><meta http-equiv="refresh" content="0; url=app/index.html"><a href="app/index.html">szczja</a>' > _site/index.html
+      - run: sh .github/stamp.sh ${GITHUB_SHA}
+      - run: mkdir -p _site/app && cp -r index.html sw.js kernel seed _site/
+      # where the application was before
+      - run: echo '<!doctype html><meta charset="utf-8"><title>szczja</title><meta http-equiv="refresh" content="0; url=../"><a href="../">szczja</a>' > _site/app/index.html
       - uses: actions/upload-pages-artifact@v5
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.has_pages
-        with:
-          path: _site
-  deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.has_pages
-    needs: [runtimes, browser, site]
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    concurrency: pages
-    environment:
-      name: github-pages
-      url: ${{ steps.pages.outputs.page_url }}
-    steps:
-      - uses: actions/deploy-pages@v5
-        id: pages
+      - id: pages
+        uses: actions/deploy-pages@v5
   live:
     needs: deploy
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - run: npm install --no-save --ignore-scripts playwright-core@1.66.1
-      - name: The deployed demo shows its mode and draws the fox
+      - name: The deployed page starts its agent
         run: |
           node --input-type=module <<'JS'
           import { chromium } from 'playwright-core'
           const browser = await chromium.launch({ channel: 'chrome' })
           try {
             const page = await browser.newPage()
-            page.on('pageerror', error => { throw error })
-            page.on('request', request => {
-              const url = request.url()
-              if (/^https?:/.test(url) && !url.startsWith('https://szczja.mogy.la/')) throw Error(url)
-            })
-            await page.goto('https://szczja.mogy.la/app/index.html')
-            await page.getByText('(simulated: no model is used)').waitFor()
-            const live = page.frameLocator('#stage iframe:not(.waiting)')
-            await live.locator('textarea').fill('Paint the fox')
-            await live.locator('textarea').press('Enter')
-            await live.locator('img').first().waitFor()
-            await live.getByText('Here it is.').waitFor()
-          } finally {
-            await browser.close()
-          }
+            await page.goto('https://szczja.mogy.la/')
+            await page.frameLocator('#stage iframe:not(.waiting)').locator('textarea').waitFor()
+          } finally { await browser.close() }
           JS
