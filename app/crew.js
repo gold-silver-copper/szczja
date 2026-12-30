@@ -11,7 +11,7 @@ export function crew(provider, simulated, chat) {
   const name = (real, other) => provider.model(simulated ? other : real)
   const models = {
     chat: chat ?? name('gpt-4o-mini', 'chat'),
-    ...provider ? { voice: name('gpt-realtime-mini', 'voice'), images: name('gpt-image-2', 'images'), embeddings: name('text-embedding-3-small', 'embeddings') },
+    ...provider && { voice: name('gpt-realtime-mini', 'voice'), images: name('gpt-image-2', 'images'), embeddings: name('text-embedding-3-small', 'embeddings') },
     ...chat && { words: scripted().model('words') },
   }
   const recall = chat ? 'words' : 'embeddings'

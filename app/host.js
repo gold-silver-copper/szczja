@@ -143,7 +143,7 @@ function account() {
   $('signout').hidden = !router
   $('stay').closest('p').hidden = Boolean(router)
   $('ending').hidden = !router
-  $('signin').onclick = () => signIn($('stay').checked).catch(error => { problem.textContent = error.message })
+  $('signin').onclick = () => { attempt++; return signIn($('stay').checked).catch(error => { problem.textContent = error.message }) }
   $('signout').onclick = () => keep(ROUTER, null)
   dialog.onclose = () => { attempt++; $('secret').value = '' } // and what is being tried is not kept
   form.querySelector('[value=close]').onclick = () => dialog.close()
