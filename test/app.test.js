@@ -6,11 +6,11 @@ import { equal, eventually, fails, ok, test } from './harness.js'
 
 const SECOND = `${GOOD}\nscreen.second = true`
 
-async function app({ store = memoryStore(), goBack } = {}) {
+async function app({ store = memoryStore(), goBack, seed = GOOD } = {}) {
   const runtime = await openRuntime({ store: memoryStore(), models: { main: scripted({ chat: ({ messages }) => `You said ${textOf(messages.at(-1))}` }).model('m') } })
   await runtime.agent('main', { model: 'main' })
   const stage = fakeStage()
-  const supervisor = await supervise({ store, stage, goBack, seed: { 'main.js': GOOD }, serve: port => serveInterface(runtime, port), startMs: 300, answerMs: 400 })
+  const supervisor = await supervise({ store, stage, goBack, seed: { 'main.js': seed }, serve: port => serveInterface(runtime, port), startMs: 300, answerMs: 400 })
   const close = async () => { await supervisor.close(); await runtime.close() }
   const running = () => supervisor.versions().find(({ live }) => live).note
   return { runtime, stage, supervisor, store, close, running }
@@ -155,4 +155,21 @@ test('many facts are few views, the last is right, and no piece comes before the
   detach()
   port2.close()
   await runtime.close()
+})
+
+test('who never changed the interface gets a new original, and who did keeps theirs', async () => {
+  const store = memoryStore()
+  const seen = async (seed, act) => {
+    const one = await app({ store, seed })
+    await act?.(one.supervisor)
+    const versions = one.supervisor.versions().map(({ note, live }) => live ? `(${note})` : note)
+    await one.close()
+    return versions
+  }
+  equal(await seen(GOOD), ['(Original)'])
+  equal(await seen(SECOND), ['Original', '(The new original)'])
+  equal(await seen(SECOND), ['Original', '(The new original)'])
+  equal(await seen(`${SECOND}\n// broken\nthrow new Error('no')`), ['Original', '(The new original)', 'The new original'], 'one that does not start is left again')
+  equal(await seen(SECOND, async supervisor => { await supervisor.write('main.js', `${GOOD}\n// mine`); await supervisor.apply('mine') }), ['Original', 'The new original', 'The new original', '(mine)'])
+  equal(await seen(`${GOOD}\n// newer`), ['Original', 'The new original', 'The new original', '(mine)'])
 })

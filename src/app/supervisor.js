@@ -30,13 +30,18 @@ const NAME = /^[\w-]+(\/[\w-]+)*\.(js|css|json|svg|md)$/
 export async function supervise({ store, stage, seed, serve, goBack, startMs = 8000, answerMs = 4000 }) {
   /**
    * All there is to keep, written as one. A version is { note, time, files, parent } and known by its
-   * place. `draft` is null while it is the live version, and `trial` names a change that is being tested.
+   * place. One that came with a release is `given`, as the first is. `draft` is null while it is the live version, and `trial` names a change that is being tested.
    */
   let app = await store.get('app') ?? { versions: [{ note: 'Original', time: Date.now(), files: seed, parent: null }], live: 0, draft: null, trial: null }
   const save = async change => {
     const next = { ...app, ...change }
     await store.set('app', next)
     app = next
+  }
+  // Who never changed the interface gets the one that comes with a new release. Everyone else keeps theirs.
+  const isGiven = app.live === 0 || app.versions[app.live].given
+  if (isGiven && !app.draft && !app.trial && JSON.stringify(app.versions[app.live].files) !== JSON.stringify(seed)) {
+    await save({ versions: [...app.versions, { note: 'The new original', time: Date.now(), files: seed, parent: app.live, given: true }], live: app.versions.length })
   }
   const alone = oneByOne() // two changes at once could each remove the other's frame
   const draft = () => app.draft ?? app.versions[app.live].files
