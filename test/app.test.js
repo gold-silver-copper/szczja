@@ -3,7 +3,7 @@ import { choose, exchange, freeChat } from '../app/openrouter.js'
 import { purse, ROUND } from '../app/purse.js'
 import { serveInterface } from '../src/app/port.js'
 import { interfaceTools, supervise } from '../src/app/supervisor.js'
-import { memoryStore, openRuntime, scripted, textOf } from '../src/index.js'
+import { generate, memoryStore, openRuntime, scripted, textOf, user } from '../src/index.js'
 import { fakeStage, GOOD } from './fake-stage.js'
 import { equal, eventually, fails, ok, test } from './harness.js'
 
@@ -259,9 +259,21 @@ test('a free model talks, remembers by words, counts what is left and offers nei
   equal(body.tools.map(({ function: { name } }) => name), ['read_interface', 'edit_interface', 'apply_interface'])
   ok(asked.every(({ origin }) => origin === 'https://openrouter.ai'))
   await fails(runtime.talk('lead'), 'unsupported')
-  await eventually(() => counts.length === 2)
-  equal(counts, [50, 49])
+  await eventually(() => counts.length === 3)
+  equal(counts, [50, 49, 49])
   await runtime.close()
+})
+
+test('what is left goes down at once, also while OpenRouter still counts', async () => {
+  const counts = []
+  const chat = await freeChat({ key: 'k', left: ({ remaining }) => counts.push(remaining), fetch: async url => {
+    if (url.pathname?.endsWith('/key')) return Response.json({ data: { free_model_daily_requests: { used: 10, limit: 1000 } } })
+    if (String(url).endsWith('/models')) return Response.json({ data: [] })
+    return new Response('data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":"stop"}]}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  } })
+  for (let at = 0; at < 3; at++) await generate(chat, { messages: [user('Hello')] })
+  await new Promise(resolve => setTimeout(resolve, 1700)) // OpenRouter is asked again and says what it said before
+  equal(counts, [990, 989, 988, 987, 987])
 })
 
 test('whoever talks for free pays for no memory, also with a provider for pictures', async () => {

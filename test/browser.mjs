@@ -287,10 +287,11 @@ try {
       router.used++
       return route.fulfill({ headers: { ...open, 'content-type': 'text/event-stream' }, body: 'data: {"choices":[{"delta":{"content":"Hello for free"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' })
     })
-    const signIn = async () => { await page.locator('#account').click(); await page.getByRole('button', { name: 'Sign in with OpenRouter' }).click() }
+    // It marks the page that is left, or the wait for the next one could be over before it.
+    const signIn = async () => { await page.evaluate(() => { globalThis.isLeft = true }); await page.locator('#account').click(); await page.getByRole('button', { name: 'Sign in with OpenRouter' }).click() }
     router.strange = 'not what was sent'
     await signIn()
-    await page.waitForFunction(() => !location.search && document.querySelector('#account')?.textContent === 'Sign in' && !document.querySelector('#talk').disabled)
+    await page.waitForFunction(() => !globalThis.isLeft && !location.search && document.querySelector('#account')?.textContent === 'Sign in' && !document.querySelector('#talk').disabled)
     must(!router.sent.includes('/api/v1/auth/keys'), 'It took a code from a sign-in that it had not begun')
     router.strange = undefined
     await signIn()

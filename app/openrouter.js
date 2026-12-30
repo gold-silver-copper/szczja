@@ -34,13 +34,24 @@ export async function freeChat({ fetch, key, left = () => {} }) {
   // It asks for no money, but a key is kept out of what is said here too.
   const send = purse({ key, fetch: authorized(fetch, HOME, bearer(key)), allow: () => true })
   let timer
+  // OpenRouter counts late, so what was asked since is counted here. It begins anew each day, by the clock of UTC.
+  let used = 0
+  let limit
+  let day
+  const tell = () => { if (limit !== undefined) left({ limit, remaining: Math.max(0, limit - used) }) }
+  const today = () => { const now = new Date().toISOString().slice(0, 10); if (now !== day) [day, used] = [now, 0] }
   const count = async () => {
     const answer = await send(`${HOME}/api/v1/key`, { signal: soon() }).catch(() => null) // it is only a count
     if (answer?.status === 401) throw new Error('OpenRouter does not know this sign-in any more. Sign out under "Account", then sign in again.')
     const { data } = await answer?.json().catch(() => ({})) ?? {}
-    if (data?.free_model_daily_requests) left(data.free_model_daily_requests)
+    const known = data?.free_model_daily_requests
+    today()
+    if (known) { limit = known.limit; used = Math.max(used, known.used); tell() }
   }
   const counted = async (...request) => {
+    today()
+    used++
+    tell()
     try { return await send(...request) } finally { clearTimeout(timer); timer = setTimeout(() => count().catch(() => {}), 1500) }
   }
   await count()

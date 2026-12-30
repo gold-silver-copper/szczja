@@ -170,6 +170,9 @@ export async function supervise({ store, stage, seed, serve, goBack, startMs = 8
   }
 }
 
+/** A model that is told only that it is done believes that the page has changed, and says so. */
+const DRAFTED = 'Your draft has the change. The user sees nothing of it until you call apply_interface.'
+
 /** Tools with which an agent edits the interface. They reach the supervisor through a capability. */
 export const interfaceTools = [
   {
@@ -190,12 +193,13 @@ export const interfaceTools = [
     async run({ name, old, new: next, whole }, { capability }) {
       const app = capability('interface')
       const file = (await app.draft())[name]
-      if (file === undefined || whole === true) return void await app.write(name, next)
+      if (file === undefined || whole === true) { await app.write(name, next); return DRAFTED }
       // A model that did not find its text leaves it out next time, and would wipe the file.
       if (old === undefined) throw new RigError('app', `${name} exists and has ${file.length} characters. Nothing was changed. Give the text to replace as \`old\`, or \`whole: true\` to replace all of it.`)
       const times = old ? file.split(old).length - 1 : 0
       if (times !== 1) throw new RigError('app', `That text occurs ${times} times in ${name}, not once. Nothing was changed.`)
       await app.write(name, file.replace(old, () => next))
+      return DRAFTED
     },
   },
   {
