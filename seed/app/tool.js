@@ -38,10 +38,16 @@ function inOrder() {
   }
 }
 
+const json = value => { try { return JSON.stringify(value, null, 1) ?? String(value) } catch { return String(value) } }
+
 function print(value) {
   if (typeof value === 'string') return value
   if (value instanceof Error) return value.stack?.includes(value.message) ? value.stack : `${value}\n${value.stack ?? ''}` // Firefox leaves the message out
-  try { return JSON.stringify(value, null, 1) ?? String(value) } catch { return String(value) }
+  // Several files at once: as they are, because in JSON no line of them could be copied for an edit.
+  if ((value?.constructor === Object || Array.isArray(value)) && Object.values(value).some(part => typeof part === 'string' && part.includes('\n'))) {
+    return Object.entries(value).map(([key, part]) => `--- ${key}\n${typeof part === 'string' ? part : json(part)}`).join('\n')
+  }
+  return json(value)
 }
 
 export const js = {
@@ -52,28 +58,36 @@ fs.edit(path, old, new): replaces a piece of a file. old must be copied exactly 
 apply(note): starts the draft out of sight and tests it. If it fails you get the reason and nothing changes. If it passes, it replaces this page and the chat goes on there. Call it last.
 show(nodeOrHtml): puts something live in the chat.
 Everything else a web page can do is yours too: fetch, the DOM, imports from a CDN, WebGPU, audio, workers.
-Return only what you need: files can be long. Look, change, check and apply in separate steps.`,
+Return only what you need: files can be long. Look first, then change and apply in a later step. Each step says what it changed, and if any of it fails nothing is applied.`,
   parameters: {
     type: 'object', additionalProperties: false, required: ['note', 'code'],
     properties: { note: { type: 'string', description: 'What this step does, in a few words' }, code: { type: 'string' } },
   },
-  /** `refuse` is why nothing may be applied now, if so. A result says whether it `touched` the draft. */
+  /** `refuse` is why nothing may be applied now, if so. A result says whether it `touched` the draft, and which `files` go live. */
   async run({ code }, { kernel, show, signal, refuse }) {
     if (typeof code !== 'string' || !code.trim()) return { text: 'There was no code, so nothing ran. Send { "note": "what this does", "code": "the JavaScript" }.', error: true }
     const lines = []
     let after // what puts the applied draft in place of this page, once the step is over
     let applied = ''
+    let files
     let touched = false
+    let did = [] // what it changed, to be told
     const { wrap, rest } = inOrder()
-    const changing = work => wrap(async (...given) => {
+    const changing = (work, say) => wrap(async (...given) => {
       signal?.throwIfAborted() // code cannot be stopped, but what it still does to the files can
       const value = await work(...given)
       touched = true
+      did = say ? [...did, say(value, ...given)] : []
       after = undefined // what was tested is not what is there now
       return value
     })
     const { list, read, changed, write, edit, remove, revert } = kernel.fs
-    const fs = { list: wrap(list), read: wrap(read), changed: wrap(changed), write: changing(write), edit: changing(edit), remove: changing(remove), revert: changing(revert) }
+    const fs = {
+      list: wrap(list), read: wrap(read), changed: wrap(changed), revert: changing(revert),
+      write: changing(write, (_, path, text) => `${path} (written, ${text.length} characters)`),
+      edit: changing(edit, (line, path) => `${path} (line ${line})`),
+      remove: changing(remove, (_, path) => `${path} (removed)`),
+    }
     const apply = wrap(async note => {
       if (refuse) throw new Error(`${refuse} Nothing was applied.`)
       const names = await changed()
@@ -81,6 +95,7 @@ Return only what you need: files can be long. Look, change, check and apply in s
       const problem = await kernel.check()
       if (problem) throw new Error(`Rejected. The running version is untouched. The test said:\n${problem}`)
       after = () => kernel.commit(note)
+      files = names
       applied = `Passed the test and went live. Changed: ${names.join(', ')}`
     })
     const log = (...parts) => lines.push(parts.map(print).join(' '))
@@ -95,7 +110,7 @@ Return only what you need: files can be long. Look, change, check and apply in s
       })
       if (value !== undefined) lines.push(print(value))
     } catch (problem) { fail(problem) } finally { await rest().catch(fail) }
-    const ends = [clip(lines.join('\n')), after ? applied : touched && (await changed()).length ? 'What you changed is in your draft. The user sees nothing of it until you call await apply(note).' : '']
-    return { text: ends.filter(Boolean).join('\n') || 'Done. Nothing was returned.', error, after, touched }
+    const ends = [clip(lines.join('\n')), after ? applied : touched && (await changed()).length ? `${did.length ? `Changed: ${did.join(', ')}. This` : 'What you changed'} is in your draft. The user sees nothing of it until you call await apply(note).` : '']
+    return { text: ends.filter(Boolean).join('\n') || 'Done. Nothing was returned.', error, after, touched, files: after && files }
   },
 }

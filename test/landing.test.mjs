@@ -161,3 +161,18 @@ test('an empty reply is not kept', async () => {
   assert.ok(seen.isRed)
   assert.ok(server.mock.requests.at(-1).messages.every(({ role, content, tool_calls }) => role !== 'assistant' || content || tool_calls))
 })
+
+// --- what a step says
+
+test('files that are read together can be copied from, and an edit says where it was', async () => {
+  const seen = await wish([
+    step("return { css: await fs.read('app/style.css'), html: await fs.read('app/index.html'), size: 2 }"),
+    step("await fs.write('app/x.js', '// x')\nawait fs.edit('app/x.js', 'x', 'y')\nawait fs.edit('app/index.html', '<title>', '<title>x')"),
+    { text: '<p>Hm.</p>' }, { text: '<p>Not live.</p>' },
+  ], () => undefined)
+  const [read, changed] = seen.results.slice(-3)
+  const html = await (await kernelOf(page)).evaluate(kernel => kernel.fs.read('app/index.html'))
+  const line = html.split('\n').findIndex(text => text.includes('<title>')) + 1
+  assert.ok(read.includes('--- css\n') && read.includes(html.split('<title>')[0]) && read.endsWith('--- size\n2'), read.slice(-600))
+  assert.ok(changed.startsWith(`Changed: app/x.js (written, 4 characters), app/x.js (line 1), app/index.html (line ${line}). This is in your draft.`), changed)
+})

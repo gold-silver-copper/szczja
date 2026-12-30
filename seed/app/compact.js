@@ -2,7 +2,7 @@
 // for the model; the transcript, and so what you see, keeps everything. A
 // { role: 'summary', text } entry marks the place: the model gets it and what follows.
 // The design is Pi's: act before the limit, keep the latest part word for word.
-import { parseArgs, stream } from './ai.js'
+import { stream } from './ai.js'
 
 export const WINDOW = 128000 // for models that do not say how much they can read
 const RESERVE = 16000 // room for the answer
@@ -96,12 +96,11 @@ export async function compact({ chat, llm, model, window = WINDOW, focus, asked 
     if (pieces.at(-1) && pieces.at(-1).length + text.length > most) pieces.push('')
     pieces.push(`${pieces.pop()}${text}\n\n`)
   }
-  let summary = transcript[before]?.text.split('\n\nFiles changed: ')[0]
+  let summary = transcript[before]?.text.split('\n\nWent live: ')[0]
   for (const text of pieces) summary = await summarise({ llm, model, text, previous: summary, focus, signal, onWait })
 
-  const code = transcript.slice(0, cut).flatMap(entry => entry.calls ?? []).map(({ args }) => parseArgs(args).code).join('\n')
-  const changed = new Set([...code.matchAll(/fs\.(?:write|edit)\(\s*['"`]([^'"`]+)/g)].map(([, path]) => path))
-  if (changed.size) summary += `\n\nFiles changed: ${[...changed].join(', ')}`
+  const changed = new Set(transcript.slice(0, cut).flatMap(entry => entry.files ?? []))
+  if (changed.size) summary += `\n\nWent live: ${[...changed].join(', ')}`
   for (const entry of transcript.slice(cut)) delete entry.usage // counted when more was in view
   transcript.splice(cut, 0, { role: 'summary', text: summary })
   return true

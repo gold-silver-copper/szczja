@@ -65,11 +65,11 @@ function api(frame) {
         const name = store.normalise(path)
         await store.updateWork(tree => { tree.set(name, text) })
       },
-      /** Replaces a piece of a file. `before` must occur once, or nothing is changed. */
+      /** Replaces a piece of a file and returns its line. `before` must occur once, or nothing is changed. */
       async edit(path, before, next) {
         readOnly()
         const name = store.normalise(path)
-        await store.updateWork(tree => {
+        return store.updateWork(tree => {
           const text = tree.get(name)
           if (text === undefined) throw new Error(`No such file: ${path}`)
           if (typeof before !== 'string' || typeof next !== 'string') throw new Error('fs.edit(path, old, new) needs two texts.')
@@ -77,6 +77,7 @@ function api(frame) {
           const near = !count && before.trim() && nearly(text, before)
           if (count !== 1) throw new Error(`That text occurs ${count} times in ${path}, not once. Nothing was changed.${near ? ` It differs only in its white space from this, which you can copy:\n${near}` : ''}`)
           tree.set(name, text.replace(before, () => next))
+          return text.slice(0, text.indexOf(before)).split('\n').length
         })
       },
       async remove(path) {

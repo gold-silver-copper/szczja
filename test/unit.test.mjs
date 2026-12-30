@@ -241,13 +241,13 @@ test('the cut never separates a step from its result', () => {
   assert.equal(cutPoint(transcript, 5000), -1)
 })
 
-test('compacting keeps the end, lists changed files and builds on the last summary', async () => {
-  const edit = { calls: [{ id: '1', name: 'js', args: JSON.stringify({ note: 'n', code: "await fs.edit('app/fox.js', 'a', 'b')" }) }], usage: { input: 9000, cached: 0, output: 0 } }
-  const chat = { transcript: [{ role: 'user', text: words(3000, 'old') }, said('', edit), { role: 'tool', id: '1', name: 'edit', text: 'ok' }, { role: 'user', text: words(2500, 'new') }, said('sure', { usage: edit.usage })] }
+test('compacting keeps the end, lists the files that went live and builds on the last summary', async () => {
+  const edit = { calls: [{ id: '1', name: 'js', args: JSON.stringify({ note: 'n', code: "await fs.edit('app/never.js', 'a', 'b')" }) }], usage: { input: 9000, cached: 0, output: 0 } }
+  const chat = { transcript: [{ role: 'user', text: words(3000, 'old') }, said('', edit), { role: 'tool', id: '1', name: 'js', text: 'ok', files: ['app/fox.js'] }, { role: 'user', text: words(2500, 'new') }, said('sure', { usage: edit.usage })] }
   const llm = scripted(SUMMARY, `${SUMMARY} Again.`)
   assert.equal(await compact({ chat, llm, model: 'm', window: 8000 }), true)
   assert.deepEqual(chat.transcript.map(({ role }) => role), ['user', 'assistant', 'tool', 'summary', 'user', 'assistant'])
-  assert.equal(chat.transcript[3].text, `${SUMMARY}\n\nFiles changed: app/fox.js`)
+  assert.equal(chat.transcript[3].text, `${SUMMARY}\n\nWent live: app/fox.js`)
   assert.deepEqual(visible(chat.transcript).map(({ role }) => role), ['user', 'user', 'assistant'])
   assert.ok(contextSize(chat.transcript) < 3000, 'old counts must not be believed')
   assert.equal(llm.bodies[0].tools, undefined)
@@ -257,7 +257,7 @@ test('compacting keeps the end, lists changed files and builds on the last summa
   await compact({ chat, llm, model: 'm', window: 8000 })
   assert.match(llm.bodies[1].messages[1].content, /summary-so-far>\nGoal: a fox/)
   assert.doesNotMatch(llm.bodies[1].messages[1].content, /old old/)
-  assert.match(chat.transcript.findLast(({ role }) => role === 'summary').text, /Again\.\n\nFiles changed: app\/fox\.js$/)
+  assert.match(chat.transcript.findLast(({ role }) => role === 'summary').text, /Again\.\n\nWent live: app\/fox\.js$/)
 })
 
 test('a chat far over the limit is read in pieces, and a failed summary changes nothing', async () => {

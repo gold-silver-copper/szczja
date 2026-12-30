@@ -91,6 +91,7 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
         if (result.error) entry.error = hasFailed = true
         after = result.after ?? null
         if (result.touched) chat.drafted = true
+        if (result.files) entry.files = result.files
       }
       await add(entry)
     }
@@ -102,6 +103,7 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
       try { return await after() } catch (error) {
         chat.resume = false
         chat.drafted = true
+        for (const entry of chat.transcript.slice(-message.calls.length)) delete entry.files
         await add({ role: 'user', text: `[kernel] The new version did not go live: ${error.message}` })
       }
     }
