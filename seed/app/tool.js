@@ -74,7 +74,7 @@ Return only what you need: files can be long. Look first, then change and apply 
   },
   /**
    * `refuse` is why nothing may be applied now, if so. `told` has the names of the changed files that the model knows
-   * of, and `touch` hears of each one it changes. `most` is how many characters to return. `files` are what `after`
+   * of, and `touch` hears of each one it is about to change. `most` is how many characters to return. `files` are what `after`
    * puts live.
    */
   async run({ code }, { kernel, show, signal, refuse, told, touch, most = LIMIT }) {
@@ -88,13 +88,13 @@ Return only what you need: files can be long. Look first, then change and apply 
     const { wrap, rest, close } = inOrder()
     const changing = (work, say) => wrap(async (...given) => {
       signal?.throwIfAborted() // code cannot be stopped, but what it still does to the files can
+      if (say) await touch?.(nameOf(given[0])) // first, or a stop in between would forget it
       const value = await work(...given)
       after = undefined // what was tested is not what is there now
       if (!say) did = []
       else {
         did.push(say(value, ...given))
         told?.add(nameOf(given[0]))
-        await touch?.(nameOf(given[0]))
       }
       return value
     })

@@ -56,7 +56,7 @@ test('the agent rewrites itself and carries on in the new version', async () => 
   await connect()
   server.mock.script = [
     { calls: [js(`return fs.read(${JSON.stringify('app/style.css')})`)] },
-    { calls: [write('app/extra.js', "document.body.style.backgroundColor = 'rgb(1, 2, 3)'\n"), edit('app/main.js', "import { js } from './tool.js'", "import { js } from './tool.js'\nimport './extra.js'"), apply('Go dark')] },
+    { calls: [write('app/extra.js', "document.body.style.backgroundColor = 'rgb(1, 2, 3)'\n"), edit('app/main.js', "import { dress } from './cloth.js'", "import { dress } from './cloth.js'\nimport './extra.js'"), apply('Go dark')] },
     { text: '<p>I am <strong>dark</strong> now.' },
   ]
   await say('go dark')

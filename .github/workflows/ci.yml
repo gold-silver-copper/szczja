@@ -39,23 +39,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'shots-${{ matrix.browser }}', path: shots }
-  # For this sprint only: another tab at work during a test, with the kernel before, with a revision, and with a copy.
-  race:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix: { kernel: [98cf28f, origin/sprint-revision, HEAD], browser: [chromium, firefox, webkit] }
-    steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v7
-        with: { node-version: 24 }
-      - run: git checkout ${{ matrix.kernel }} -- kernel seed sw.js
-      - run: npm install --no-save --no-package-lock playwright@1.66.1
-      - run: npx playwright install --with-deps ${{ matrix.browser }}
-      - run: node --test test/race.test.mjs || true
-        env: { BROWSER: '${{ matrix.browser }}' }
   deploy:
     if: github.event_name == 'push'
     needs: [unit, browser]

@@ -36,7 +36,9 @@ export const agentIn = page => page.frameLocator('#stage iframe:not(.waiting)')
 
 /** Resolves once the agent is at rest: no dot in the title, and nothing asked of the model for a moment. */
 export async function atRest(page, mock, title) {
+  const end = Date.now() + 60000
   for (let calm = 0, seen = -1; calm < 6; await new Promise(resolve => setTimeout(resolve, 100))) {
+    if (Date.now() > end) throw new Error(`The agent is not at rest after a minute. The title is "${await page.title().catch(String)}".`)
     const isCalm = seen === mock.requests.length && await page.title().catch(() => '') === title
     calm = isCalm ? calm + 1 : 0
     seen = mock.requests.length
