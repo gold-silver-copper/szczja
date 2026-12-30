@@ -129,14 +129,14 @@ function account() {
   dialog.onclose = () => { attempt++; $('secret').value = '' } // and what is being tried is not kept
   form.querySelector('[value=close]').onclick = () => dialog.close()
   form.querySelector('[value=forget]').hidden = !key
-  form.querySelector('[value=forget]').onclick = () => keep(null)
+  form.querySelector('[value=forget]').onclick = () => { attempt++; keep(null) }
   form.onsubmit = async event => {
     event.preventDefault()
     const [value, remember, mine] = [$('secret').value.trim(), $('remember').checked, ++attempt]
     problem.textContent = ''
     try {
       await agents.call('check', { key: value })
-      if (mine === attempt) keep(value, remember)
+      if (mine === attempt && dialog.open) keep(value, remember) // it is told late that it was closed
     } catch (error) { if (mine === attempt) problem.textContent = error.message }
   }
 }

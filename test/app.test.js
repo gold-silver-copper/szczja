@@ -199,3 +199,25 @@ test('a refusal that repeats the key is told without it', async () => {
   equal([answer.status, answer.headers.get('retry-after')], [429, '3'])
   equal((await answer.json()).error.message, 'Wrong: (the key), (the key)')
 })
+
+test('a stream that repeats the key is told without it, also in two pieces, and as it comes', async () => {
+  const pieces = ['data: one\n\nda', 'ta: Wrong: sk-sec', 'ret-key é\n\n', 'data: sk-secret-key']
+  let next
+  const body = new ReadableStream({ start(out) { next = () => { const piece = pieces.shift(); if (piece === undefined) out.close(); else out.enqueue(new TextEncoder().encode(piece)) } } })
+  const send = purse({ key: 'sk-secret-key', fetch: async () => new Response(body, { headers: { 'content-type': 'text/event-stream; charset=utf-8' } }), allow: () => true })
+  const reader = (await send('https://api.openai.com/v1/chat/completions')).body.pipeThrough(new TextDecoderStream()).getReader()
+  next()
+  equal((await reader.read()).value, 'data: one\n\n', 'it waited for more')
+  for (let at = 0; at < 4; at++) next()
+  let rest = ''
+  for (let one = await reader.read(); !one.done; one = await reader.read()) rest += one.value
+  equal(rest, 'data: Wrong: (the key) é\n\ndata: (the key)')
+})
+
+test('what was stopped asks for no money', async () => {
+  let asked = 0
+  const send = purse({ key: 'k', fetch: async () => new Response('ok'), allow: () => { asked++; return true } })
+  for (let at = 0; at < ROUND; at++) await send('https://api.openai.com/v1/chat/completions')
+  await fails(send('https://api.openai.com/v1/chat/completions', { signal: AbortSignal.abort(new Error('stopped')) }))
+  equal(asked, 0)
+})

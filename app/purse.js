@@ -6,13 +6,14 @@ export const ROUND = 100
  * A `fetch` for the user's own key. An interface that an agent changed can send messages in the user's
  * name, and each costs money. So after every ROUND it asks `allow()`, which is the page's and no
  * interface's, and after a no nothing is sent any more until the application is started again. What a
- * provider says of a refused request goes on without the key, should it repeat it.
+ * provider says goes on without the key, should it repeat it in a refusal or in the middle of a stream.
  */
 export function purse({ fetch, key, allow }) {
   let left = ROUND
   let asking = null
   let isOver = false
   return async (url, init) => {
+    init?.signal?.throwIfAborted()
     const weight = WEIGHT[new URL(url).pathname] ?? 1
     while (weight && left < weight && !isOver) {
       asking ??= Promise.resolve(allow()).then(yes => { if (yes === true) left += ROUND; else isOver = true }, () => { isOver = true }).finally(() => { asking = null })
@@ -22,10 +23,27 @@ export function purse({ fetch, key, allow }) {
     init?.signal?.throwIfAborted()
     left -= weight
     const response = await fetch(url, init)
-    if (response.ok) return response
+    if (response.ok) {
+      if (!response.headers.get('content-type')?.startsWith('text/event-stream')) return response
+      return new Response(response.body.pipeThrough(new TextDecoderStream()).pipeThrough(byLine(line => line.replaceAll(key, '(the key)'))).pipeThrough(new TextEncoderStream()), response)
+    }
     const said = (await response.text()).replaceAll(key, '(the key)').replace(/\bsk-[\w*.-]{6,}/g, '(the key)')
     const headers = new Headers({ 'content-type': response.headers.get('content-type') ?? 'text/plain' })
     if (response.headers.has('retry-after')) headers.set('retry-after', response.headers.get('retry-after'))
     return new Response(said, { status: response.status, headers })
   }
+}
+
+/** Changes a stream of text line by line, so that nothing is missed that comes in two pieces. */
+function byLine(change) {
+  let rest = ''
+  return new TransformStream({
+    transform(text, out) {
+      const at = text.lastIndexOf('\n') + 1
+      if (!at) { rest += text; return }
+      out.enqueue(change(rest + text.slice(0, at)))
+      rest = text.slice(at)
+    },
+    flush(out) { if (rest) out.enqueue(change(rest)) },
+  })
 }
