@@ -54,7 +54,7 @@ const agents = connect(worker, {
 })
 
 async function start() {
-  const files = ['main.js', 'draw.js', 'style.css']
+  const files = ['main.js', 'draw.js', 'field.js', 'style.css']
   const seed = Object.fromEntries(await Promise.all(files.map(async name => [name, await (await fetch(`seed/${name}`)).text()])))
   // Made-up answers never join a real conversation. Anywhere but at the companion nothing is kept at all: whatever
   // else is on that host could read it.

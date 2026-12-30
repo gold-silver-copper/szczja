@@ -1,15 +1,77 @@
-:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif }
+/* A phosphor screen. Everything is text, and the green is szczja being alive. */
+:root {
+  color-scheme: dark;
+  --back: #030909; --card: #061211; --tint: #0c211d; --line: #21483e;
+  --text: #d4f7e9; --grey: #92bbae; --fox: #56ffb0; --red: #ff9589;
+  --side: max(1rem, (100% - 48rem) / 2);
+  font: 15px/1.65 "DejaVu Sans Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
 html, body { height: 100%; margin: 0 }
-body { display: flex; flex-direction: column }
-main { flex: 1; overflow-y: auto; padding: 0 1rem }
-h2 { font-size: .8rem; opacity: .7; border-bottom: 1px solid; padding-bottom: .25rem }
-article { max-width: 42rem; margin: .5rem 0; white-space: pre-wrap; overflow-wrap: anywhere }
-article p { margin: 0 }
-.user { margin-left: auto; width: fit-content; padding: .4rem .8rem; border-radius: 1rem; background: color-mix(in srgb, currentColor 12%, transparent) }
-.voice::before { content: '🎙 ' }
-.waiting { opacity: .5 }
-.call { font: .8rem ui-monospace, monospace; opacity: .7 }
-.error { color: light-dark(#b00020, #ff8a80) }
-img { display: block; min-width: 96px; max-width: 100%; max-height: 20rem }
-form { display: flex; gap: .5rem; padding: .75rem 1rem; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent) }
-textarea { flex: 1; font: inherit; resize: none }
+body { display: flex; flex-direction: column; background: var(--back); color: var(--text); overflow-wrap: anywhere }
+button, textarea { font: inherit; color: inherit; background: none; border: 0; padding: 0 }
+button, summary { cursor: pointer }
+:focus-visible { outline: 1px solid var(--fox); outline-offset: 3px }
+
+/* --- the light, and the name in it */
+
+#field { position: fixed; inset: 0; z-index: -1; overflow: hidden; white-space: pre; user-select: none; font: 1vw/1 monospace; color: #37eb9b; opacity: .07; transition: opacity 1s; contain: strict }
+[data-state] #field { opacity: .16 }
+.home #field { opacity: .42 }
+#name { display: none; margin: auto auto 2.5rem; font: italic 700 min(2.9vw, 25px)/.95 monospace; color: var(--fox); text-shadow: 0 .12em #007755, 0 0 1em #0f94 }
+.home #name { display: block }
+
+/* --- what was said */
+
+main { flex: 1; overflow-y: auto; padding: 1.5rem var(--side); scrollbar-color: var(--line) transparent }
+.home main { display: none }
+main > *, aside details > div > * { margin: 0 0 .9rem }
+h2 { font-size: 1rem; font-weight: 600; white-space: pre-wrap; color: var(--fox) }
+main > h2:not(:first-child) { margin-top: 2rem }
+h2::before { content: '> ' }
+h2.agent::before { content: '← ' }
+h2.voice::before { content: '♪ ' }
+h2.waiting { opacity: .5 }
+h3 { font-size: 1rem }
+p { white-space: pre-wrap }
+.item { display: flex; gap: .7rem }
+.mark, .note { color: var(--grey) }
+.live::after { content: '█'; color: var(--fox) }
+.code { padding: .7rem 1rem; background: var(--tint); font: .84rem/1.6 "DejaVu Sans Mono", Menlo, Consolas, monospace; white-space: pre-wrap }
+code { padding: .1em .35em; background: var(--tint); font-size: .9em }
+.error { color: var(--red) }
+img { display: block; min-width: 96px; max-width: 100%; max-height: 24rem; border: 1px solid var(--line) }
+
+/* --- what was done, and by whom */
+
+main > .step:has(+ .step) { margin-bottom: 0 }
+.step { font-size: .88rem }
+.step summary { display: flex; gap: .7rem; list-style: none }
+.step summary::-webkit-details-marker { display: none }
+.step summary:hover { background: var(--tint) }
+.step summary::before { content: '·'; color: var(--grey) }
+.step[data-state=running] > summary::before { content: '▸'; color: var(--fox) }
+.step[data-state=done] > summary::before { content: '✓'; color: var(--fox) }
+.step[data-state=failed] > summary::before { content: '✗'; color: var(--red) }
+.about { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--grey) }
+.step > .code { max-height: 24rem; overflow: auto; margin: .4rem 0 .6rem 1.4rem }
+aside { max-height: 40%; overflow-y: auto; margin: 0 var(--side) .6rem; scrollbar-color: var(--line) transparent }
+aside > .step > div { margin: .6rem 0 .6rem .3rem; padding-left: 1rem; border-left: 1px solid var(--line) }
+.home aside { display: none }
+
+/* --- the message box */
+
+form { margin: 0 var(--side) 1rem; padding: .9rem 1.1rem .6rem; background: var(--card); border: 1px solid var(--line) }
+form:focus-within { border-color: var(--fox) }
+form p { display: flex; align-items: center; gap: 1.2rem; margin: .5rem 0 0; font-size: .8rem; color: var(--grey) }
+form button:hover, .ideas button:hover { color: var(--fox) }
+textarea { display: block; width: 100%; min-height: 1.65em; max-height: 40vh; resize: none; outline: 0; field-sizing: content; caret-color: var(--fox) }
+textarea::placeholder { color: var(--grey); opacity: 1 }
+.state { margin-right: auto; color: var(--fox) }
+.send { color: var(--fox); font-weight: 700 }
+.ideas { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; margin: 0 var(--side) auto; padding: 0 1.1rem; font-size: .88rem; color: var(--grey) }
+.home form:last-child { margin-bottom: auto }
+.ideas button { padding: 0 .4rem; margin-left: -.4rem; background: color-mix(in srgb, var(--back) 80%, transparent) }
+.ideas button::before { content: '> '; color: var(--fox) }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
