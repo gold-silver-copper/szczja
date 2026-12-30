@@ -68,7 +68,7 @@ apply(note, example): starts the draft out of sight and tests it. If it fails yo
 example is a function that gets the window of that draft. It has answered a message and is back at its start page, where its chats are listed and a click opens one. What it saves is thrown away. Do there what the user will do with the new thing and return true if it works. Anything else is shown to you, and nothing goes live: async ({ document }) => { document.querySelector('#new').click(); return document.body.innerText.includes('…') }
 show(nodeOrHtml): puts something live in the chat.
 Everything else a web page can do is yours too: fetch, the DOM, imports from a CDN, WebGPU, audio, workers.
-Return only what you need: files can be long. Look first, then change and apply in a later step. Each step says what it changed, and if any of it fails nothing is applied.`,
+Return only what you need: files can be long. Look, change, check and apply in separate steps. To check, read again what you changed; an example for apply tries it as well. If any of a step fails, nothing of it is applied.`,
   parameters: {
     type: 'object', additionalProperties: false, required: ['note', 'code'],
     properties: { note: { type: 'string', description: 'What this step does, in a few words' }, code: { type: 'string' } },
