@@ -1,3 +1,5 @@
+import { crew } from '../app/crew.js'
+import { choose, exchange, freeChat } from '../app/openrouter.js'
 import { purse, ROUND } from '../app/purse.js'
 import { serveInterface } from '../src/app/port.js'
 import { interfaceTools, supervise } from '../src/app/supervisor.js'
@@ -222,4 +224,48 @@ test('what was stopped asks for no money', async () => {
   for (let at = 0; at < ROUND; at++) await send('https://api.openai.com/v1/chat/completions')
   await fails(send('https://api.openai.com/v1/chat/completions', { signal: AbortSignal.abort(new Error('stopped')) }))
   equal(asked, 0)
+})
+
+const priced = (id, prompt = '0', can = ['tools']) => ({ id, pricing: { prompt, completion: '0' }, supported_parameters: can })
+
+test('only free models that use tools are asked, and any free one at last', async () => {
+  equal(choose([priced('z/glm-9', '0.1'), priced('z/glm-9:free'), priced('~z/glm-latest:free'), priced('n/nemotron-4-ultra:free'), priced('p/intellect-5:free')]), ['z/glm-9:free', 'n/nemotron-4-ultra:free', 'openrouter/free'])
+  equal(choose([priced('z/glm-9:free', '0.1'), priced('z/glm-8:free', '0', []), priced('someone/new:free')]), ['openrouter/free'])
+  equal(choose([]), ['openrouter/free'])
+})
+
+test('a free model talks, remembers by words, counts what is left and offers neither pictures nor calls', async () => {
+  const asked = []
+  const counts = []
+  let used = 0
+  const fetch = async (url, { headers, body } = {}) => {
+    const { pathname, origin } = new URL(url)
+    asked.push({ origin, pathname, key: new Headers(headers).get('authorization'), body: body && JSON.parse(body) })
+    if (pathname.endsWith('/models')) return Response.json({ data: [priced('z/glm-9:free')] })
+    if (pathname.endsWith('/key')) return Response.json({ data: { free_model_daily_requests: { used, limit: 50, remaining: 50 - used } } })
+    used++
+    return new Response('data: {"choices":[{"delta":{"content":"Hi, it is russet."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  }
+  const chat = await freeChat({ fetch, key: 'sk-or-1', left: count => counts.push(count.remaining) })
+  const { models, tools, plugins, setup } = crew(null, false, chat)
+  const runtime = await openRuntime({ store: memoryStore(), models, tools: [...tools, ...interfaceTools], plugins, capabilities: { interface: {} } })
+  await setup(runtime)
+  await runtime.send('lead', 'What fur does the fox Lisa have?')
+  await runtime.idle('lead')
+  equal(textOf(runtime.messages('lead').at(-1)), 'Hi, it is russet.')
+  const [{ body, key }] = asked.filter(({ pathname }) => pathname.endsWith('/chat/completions'))
+  equal([body.model, body.models, key], ['z/glm-9:free', ['z/glm-9:free', 'openrouter/free'], 'Bearer sk-or-1'])
+  ok(JSON.stringify(body.messages).includes('russet fur'), 'it remembers nothing')
+  equal(body.tools.map(({ function: { name } }) => name), ['read_interface', 'edit_interface', 'apply_interface'])
+  ok(asked.every(({ origin }) => origin === 'https://openrouter.ai'))
+  await fails(runtime.talk('lead'), 'unsupported')
+  await eventually(() => counts.length === 2)
+  equal(counts, [50, 49])
+  await runtime.close()
+})
+
+test('a sign-in that is over says so, and OpenRouter being away keeps nothing from starting', async () => {
+  await fails(freeChat({ key: 'k', fetch: async () => new Response('{}', { status: 401 }) }))
+  ok((await freeChat({ key: 'k', fetch: async () => { throw new TypeError('offline') } })).ops.chat)
+  await fails(exchange({ code: 'c', verifier: 'v', fetch: async () => Response.json({ error: { message: 'no' } }, { status: 403 }) }))
 })

@@ -137,6 +137,11 @@ companion: any script of the page's own files, and any browser extension that ma
 static host sends no header of ours, so the page looks itself whether another site shows it in a frame, and then takes
 and uses no key. It must never share its address with another project, which would share its storage.
 
+A sign-in with OpenRouter is an OAuth flow with PKCE that needs no server. The code that comes back is of use only
+with a secret that never left the tab, and is taken only if the sign-in began there. What it gives is a key of the user's
+account, kept as the other one. Only models that cost nothing are asked, so this key spends no money here, though it
+could if it were stolen.
+
 ## What a reviewer found
 
 An independent reading, before and after the first green run, found thirteen defects that no test

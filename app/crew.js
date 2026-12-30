@@ -3,15 +3,17 @@ import { artifactsOf } from '../src/content.js'
 
 /**
  * Two agents: `lead` talks, remembers and hands on, `painter` makes pictures. They are the same with
- * a real provider and with a scripted one.
+ * a real provider and with a scripted one. `chat` is another model to talk with. Without a `provider` it is
+ * alone: then there are no pictures and no calls, and memory goes by the words that texts share.
  */
-export function crew(provider, simulated) {
+export function crew(provider, simulated, chat) {
   const name = (real, other) => provider.model(simulated ? other : real)
   const models = {
-    chat: name('gpt-4o-mini', 'chat'), voice: name('gpt-realtime-mini', 'voice'),
-    images: name('gpt-image-2', 'images'), embeddings: name('text-embedding-3-small', 'embeddings'),
+    chat: chat ?? name('gpt-4o-mini', 'chat'),
+    ...provider ? { voice: name('gpt-realtime-mini', 'voice'), images: name('gpt-image-2', 'images'), embeddings: name('text-embedding-3-small', 'embeddings') } : { words: scripted().model('words') },
   }
-  const remembers = memory({ model: 'embeddings' })
+  const recall = provider ? 'embeddings' : 'words'
+  const remembers = memory({ model: recall })
   const extra = simulated ? {} : { extra: { quality: 'low' } }
   const tools = [
     {
@@ -38,11 +40,11 @@ export function crew(provider, simulated) {
     async setup(runtime) {
       const editing = ['read_interface', 'edit_interface', 'apply_interface']
       await runtime.agent('lead', {
-        model: 'chat', voice: 'voice', tools: ['ask_painter', ...editing], grants: ['painter', 'interface', 'model:embeddings', 'model:images'],
-        system: 'You are the lead. Be brief. Give pictures to the painter with ask_painter, and say what you remember of the subject. You can change the interface you are shown in: read it, edit a draft, then apply it.',
+        model: 'chat', voice: provider ? 'voice' : undefined, tools: [...provider ? ['ask_painter'] : [], ...editing], grants: ['interface', `model:${recall}`, ...provider ? ['painter', 'model:images'] : []],
+        system: `You are the lead. Be brief. ${provider ? 'Give pictures to the painter with ask_painter, and say what you remember of the subject.' : 'You cannot paint or be called: for that the user has to add an OpenAI key.'} You can change the interface you are shown in: read it, edit a draft, then apply it.`,
       })
-      await runtime.agent('painter', { model: 'chat', tools: ['paint', 'repaint'], grants: ['model:images'], parent: 'lead', system: 'You are the painter. Paint what you are asked for with your tools, then say in a few words what it shows.' })
-      if (!runtime.savedKeys().some(key => key.startsWith('memory:'))) await remembers.remember(runtime, 'lead', 'The fox Lisa has russet fur and a cream belly.')
+      if (provider) await runtime.agent('painter', { model: 'chat', tools: ['paint', 'repaint'], grants: ['model:images'], parent: 'lead', system: 'You are the painter. Paint what you are asked for with your tools, then say in a few words what it shows.' })
+      if (!runtime.savedKeys().some(key => key.startsWith('memory:') && runtime.saved(key).model === recall)) await remembers.remember(runtime, 'lead', 'The fox Lisa has russet fur and a cream belly.')
     },
   }
 }
