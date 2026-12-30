@@ -17,7 +17,6 @@ fs.list(), fs.read(path), fs.write(path, text), fs.remove(path), fs.changed(), f
 fs.edit(path, old, new): replaces a piece of a file. old must be copied exactly and occur once.
 apply(note): starts the draft out of sight and tests it. If it fails you get the reason and nothing changes. If it passes, it replaces this page and the chat goes on there. Call it last.
 show(nodeOrHtml): puts something live in the chat.
-sh(command, { stdin, cwd }): a shell on the user's computer, with their files, programs and network. Gives { code, out }. Only if you are told that you have one.
 Everything else a web page can do is yours too: fetch, the DOM, imports from a CDN, WebGPU, audio, workers.
 Return only what you need: files can be long. Look, change, check and apply in separate steps.`,
   parameters: {
@@ -36,10 +35,6 @@ Return only what you need: files can be long. Look, change, check and apply in s
         await kernel.fs.write(path, text.replace(before, () => next))
       },
     }
-    const sh = (command, options) => {
-      if (!kernel.sh) throw new Error('There is no shell: this runs on a website and not on the computer of the user.')
-      return kernel.sh(command, { ...options, signal })
-    }
     async function apply(note) {
       const changed = await fs.changed()
       if (!changed.length) throw new Error('Nothing has changed, so there is nothing to apply.')
@@ -55,7 +50,7 @@ Return only what you need: files can be long. Look, change, check and apply in s
       const value = await new Promise((resolve, reject) => {
         setTimeout(reject, MOST_MS, new Error(`Still running after ${MOST_MS / 1000} seconds`))
         signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
-        new AsyncFunction('fs', 'apply', 'show', 'sh', 'kernel', 'console', code)(fs, apply, show, sh, kernel, quiet).then(resolve, reject)
+        new AsyncFunction('fs', 'apply', 'show', 'kernel', 'console', code)(fs, apply, show, kernel, quiet).then(resolve, reject)
       })
       if (value !== undefined) lines.push(print(value))
     } catch (problem) {

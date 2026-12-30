@@ -125,12 +125,6 @@ export async function createAccounts(onChange) {
     /** Remembers a `{ model }` or an `{ effort }` for this provider. */
     choose(part) { const all = read('choice', {}); write('choice', { ...all, [provider()]: { ...all[provider()], ...part } }) },
     request: (body, signal) => call(ENDPOINT[status().wire], { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, signal }),
-    /** Runs a command on this computer: `{ code, out }`. Null on a hosted page, which has no shell. */
-    sh: local && (async (command, { stdin, cwd, signal } = {}) => {
-      const response = await send('./local/sh', { method: 'POST', headers: LOCAL, body: JSON.stringify({ command, stdin, cwd }), signal })
-      if (!response.ok) throw await refusal(response, 'The shell')
-      return response.json()
-    }),
     /** What is connected in this browser and on this computer. */
     connected: () => [...local?.signedIn ? ['chatgpt'] : [], ...Object.keys(read('keys', {}))],
     /** The ChatGPT accounts used on this computer, or null where plans cannot be used. */

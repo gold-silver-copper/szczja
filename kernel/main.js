@@ -74,8 +74,6 @@ function api(frame) {
       choose: accounts.choose,
       request: accounts.request,
     },
-    /** A shell on the user's computer, if this runs there: `sh(command, { stdin, cwd, signal })`. */
-    sh: probe ? null : accounts.sh,
     /** The part of the page address after #, which names the open chat. */
     route: {
       get: () => decodeURIComponent(location.hash.slice(1)),

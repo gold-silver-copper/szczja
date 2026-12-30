@@ -4,7 +4,6 @@
 // header, so a hosted page can neither finish the sign-in nor read an answer.
 // This serves the page, does the sign-in, and passes model requests along.
 // The tokens stay in a file only you can read. The page never sees them.
-// It also gives the agent a shell, which can do whatever you can.
 import { spawn } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
@@ -21,7 +20,6 @@ const ROOT = fileURLToPath(new URL('.', import.meta.url))
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' }
 const REFRESH_EARLY = 5 * 60 * 1000
 const ATTEMPT_MS = 15 * 60 * 1000
-const MOST_OUTPUT = 10_000_000
 
 const configDirectory = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'szczja')
 
@@ -101,27 +99,6 @@ export async function serve({ port = PORT, directory = configDirectory(), reques
     else response.end()
   }
 
-  /** Runs a command where this was started, or in `cwd`. It ends with the request, and all it started with it. */
-  async function shell(incoming, response) {
-    const { command, stdin = '', cwd } = JSON.parse(await readAll(incoming))
-    const isWindows = process.platform === 'win32'
-    const child = spawn(command, { cwd, shell: true, detached: !isWindows })
-    const parts = []
-    let size = 0
-    const keep = part => { if (size < MOST_OUTPUT) parts.push(part); size += part.length }
-    child.stdout.on('data', keep)
-    child.stderr.on('data', keep)
-    child.stdin.on('error', () => {}) // it need not read what it is given
-    child.stdin.end(stdin)
-    const answer = body => { if (!response.writableEnded) json(response, 200, body) }
-    child.on('error', error => answer({ code: null, out: error.message }))
-    child.on('close', code => answer({ code, out: Buffer.concat(parts).toString() }))
-    response.on('close', () => {
-      if (response.writableFinished) return
-      try { isWindows ? child.kill() : process.kill(-child.pid, 'SIGKILL') } catch {}
-    })
-  }
-
   async function handle(incoming, response) {
     // A page on another site must not reach any of this, not even by pointing its own name here.
     if (incoming.headers.host !== new URL(origin).host) return response.writeHead(421).end()
@@ -143,7 +120,6 @@ export async function serve({ port = PORT, directory = configDirectory(), reques
           accounts: state.registrations.map(({ clientId, email }) => ({ id: clientId, email })),
         })
       }
-      if (route === 'POST /local/sh') return shell(incoming, response)
       if (route === 'POST /local/signout') {
         const old = state.session
         state.session = null
