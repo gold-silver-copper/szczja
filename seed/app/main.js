@@ -63,7 +63,7 @@ others.onmessage = async ({ data: id }) => {
 function showPlace() {
   const started = chat.transcript.length > 0
   document.body.classList.toggle('home', !started)
-  kernel.route.title(started ? (running ? '● ' : '') + chat.title : '')
+  kernel.route.title(started ? (running || chat.resume ? '● ' : '') + chat.title : '')
   const full = contextSize(chat.transcript) / model?.context
   $('context').textContent = full > .1 ? `${Math.round(full * 100)}% full` : ''
 }
