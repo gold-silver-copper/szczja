@@ -14,6 +14,13 @@ const $ = id => document.getElementById(id)
  * then runs the interface in a process of its own, and one that freezes freezes nothing else.
  */
 const isCompanion = location.hostname === '127.0.0.1'
+/**
+ * Addresses that serve this application and nothing else, so what it keeps there is its own. Only there may a
+ * user give a key, and not while another site shows this page in a frame, where a click could be led astray.
+ */
+const isOurs = ['https://szczja.mogy.la'].includes(location.origin) && window.top === window
+const KEY = 'openai-key'
+const key = isOurs ? sessionStorage.getItem(KEY) ?? localStorage.getItem(KEY) : null
 const frame = new URL('frame.html', import.meta.url)
 if (isCompanion) frame.hostname = 'localhost'
 const say = text => { $('said').textContent = text }
@@ -47,6 +54,7 @@ const agents = connect(worker, {
     const files = supervisor.changes().map(({ name, before, after }) => `${name} ${before === null ? 'is new' : `goes from ${before} to ${after} characters`}`)
     return ask(`${agent} wants to change its interface. It says: "${String(args.note).slice(0, 200)}". ${files.join(', ') || 'No file changes'}.`, 'Allow', 'Do not allow', signal)
   },
+  spend: () => ask('szczja has sent many requests to OpenAI, which cost money. They are yours, or those of an interface that an agent changed. Go on?', 'Go on', 'Send no more'),
   draft: () => supervisor.draft(),
   write: ({ name, content }) => supervisor.write(name, content),
   apply: note => supervisor.apply(note),
@@ -56,12 +64,13 @@ const agents = connect(worker, {
 async function start() {
   const files = ['main.js', 'draw.js', 'field.js', 'style.css']
   const seed = Object.fromEntries(await Promise.all(files.map(async name => [name, await (await fetch(`seed/${name}`)).text()])))
-  // Made-up answers never join a real conversation. Anywhere but at the companion nothing is kept at all: whatever
-  // else is on that host could read it.
-  const database = token ? 'szczja' : isCompanion ? 'szczja-simulated' : null
-  $('mode').textContent = token ? '' : `(simulated: no model is used${database ? '' : ', and nothing is kept'})`
+  // Made-up answers never join a real conversation. At an address that is not ours nothing is kept at all: whatever
+  // else is there could read it.
+  const isReal = Boolean(token ?? key)
+  const database = isReal ? 'szczja' : isCompanion || isOurs ? 'szczja-simulated' : null
+  $('mode').textContent = isReal ? '' : `(simulated: no model is used${database ? '' : ', and nothing is kept'})`
 
-  const { recalled } = await agents.call('start', { token, database })
+  const { recalled } = await agents.call('start', { token, key, database })
   setInterval(() => agents.tell('beat'), 1000)
   const disorder = database ? openMark(`open:${database}`) : { found: false, settled() {} }
 
@@ -104,16 +113,45 @@ function openMark(name) {
   return { found, settled() { settled = true; mark(!document.hidden) } }
 }
 
+/** Asks for a key in this page, which no version of the interface can draw or read, tries it and starts again with it. */
+function account() {
+  const dialog = $('key')
+  const [form, problem] = [dialog.querySelector('form'), dialog.querySelector('[role=alert]')]
+  const keep = (value, remember) => {
+    for (const storage of [sessionStorage, localStorage]) storage.removeItem(KEY)
+    if (value) (remember ? localStorage : sessionStorage).setItem(KEY, value)
+    location.reload()
+  }
+  $('account').textContent = key ? 'Your key' : 'Use your key'
+  $('account').hidden = false
+  $('account').onclick = () => { problem.textContent = ''; dialog.showModal() }
+  let attempt = 0
+  dialog.onclose = () => { attempt++; $('secret').value = '' } // and what is being tried is not kept
+  form.querySelector('[value=close]').onclick = () => dialog.close()
+  form.querySelector('[value=forget]').hidden = !key
+  form.querySelector('[value=forget]').onclick = () => { attempt++; keep(null) }
+  form.onsubmit = async event => {
+    event.preventDefault()
+    const [value, remember, mine] = [$('secret').value.trim(), $('remember').checked, ++attempt]
+    problem.textContent = ''
+    try {
+      await agents.call('check', { key: value })
+      if (mine === attempt && dialog.open) keep(value, remember) // it is told late that it was closed
+    } catch (error) { if (mine === attempt) problem.textContent = error.message }
+  }
+}
+if (isOurs) account()
+
 async function talk() {
   const over = new Promise(resolve => { hungup = resolve })
   // Before the call, which costs money: a question about the microphone may wait for long.
-  const sound = token ? await openSound() : null
+  const sound = token ?? key ? await openSound() : null
   try {
     if (sound) await agents.call('talk', { mic: sound.mic, speaker: sound.speaker, latency: sound.latency }, { transfer: [sound.mic, sound.speaker] })
     else await agents.call('talk')
     $('talk').hidden = true
     $('call').hidden = false
-    $('speak').hidden = Boolean(token)
+    $('speak').hidden = Boolean(token ?? key)
     say(`The call ended: ${await over}`)
   } finally {
     sound?.close()

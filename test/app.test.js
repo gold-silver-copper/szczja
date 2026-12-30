@@ -1,3 +1,4 @@
+import { purse, ROUND } from '../app/purse.js'
 import { serveInterface } from '../src/app/port.js'
 import { interfaceTools, supervise } from '../src/app/supervisor.js'
 import { memoryStore, openRuntime, scripted, textOf } from '../src/index.js'
@@ -172,4 +173,53 @@ test('who never changed the interface gets a new original, and who did keeps the
   equal(await seen(`throw new Error('no')\n${SECOND}`), ['Original', '(The new original)', 'The new original'], 'one that does not start is left again')
   equal(await seen(SECOND, async supervisor => { await supervisor.write('main.js', `${GOOD}\n// mine`); await supervisor.apply('mine') }), ['Original', 'The new original', 'The new original', '(mine)'])
   equal(await seen(`${GOOD}\n// newer`), ['Original', 'The new original', 'The new original', '(mine)'])
+})
+
+test('requests that cost money are asked for after each round, and after a no none is sent', async () => {
+  const answers = [true, false]
+  let asked = 0
+  let sent = 0
+  const send = purse({ key: 'sk-secret-key', fetch: async () => { sent++; return new Response('ok') }, allow: async () => { await new Promise(resolve => setTimeout(resolve, 5)); return answers[asked++] } })
+  const chat = () => send('https://api.openai.com/v1/chat/completions')
+  await Promise.all(Array.from({ length: ROUND }, chat))
+  equal([sent, asked], [ROUND, 0])
+  await Promise.all([chat(), chat(), chat()])
+  equal([sent, asked], [ROUND + 3, 1], 'some at once are asked for once')
+  await Promise.all(Array.from({ length: ROUND - 3 }, chat))
+  equal([sent, asked], [2 * ROUND, 1])
+  await Promise.all([fails(chat()), fails(send('https://api.openai.com/v1/images/generations'))])
+  await fails(chat())
+  equal([sent, asked], [2 * ROUND, 2], 'after a no it asked or sent again')
+  await send('https://api.openai.com/v1/models')
+})
+
+test('a refusal that repeats the key is told without it', async () => {
+  const send = purse({ key: 'odd/key', fetch: async () => new Response('{"error":{"message":"Wrong: odd/key, sk-proj-abc***wxyz"}}', { status: 429, headers: { 'retry-after': '3', 'content-type': 'application/json' } }), allow: () => true })
+  const answer = await send('https://api.openai.com/v1/chat/completions')
+  equal([answer.status, answer.headers.get('retry-after')], [429, '3'])
+  equal((await answer.json()).error.message, 'Wrong: (the key), (the key)')
+})
+
+test('a stream that repeats the key is told without it, also in two pieces, and as it comes', async () => {
+  for (const [end, type] of [['\n', 'text/event-stream; charset=utf-8'], ['\r', 'Text/Event-Stream'], ['\r\n', 'text/event-stream']]) {
+    const pieces = [`data: one${end}${end}da`, 'ta: Wrong: sk-sec', `ret-key é${end}${end}`, 'data: sk-secret-key']
+    let next
+    const body = new ReadableStream({ start(out) { next = () => { const piece = pieces.shift(); if (piece === undefined) out.close(); else out.enqueue(new TextEncoder().encode(piece)) } } })
+    const send = purse({ key: 'sk-secret-key', fetch: async () => new Response(body, { headers: { 'content-type': type } }), allow: () => true })
+    const reader = (await send('https://api.openai.com/v1/chat/completions')).body.pipeThrough(new TextDecoderStream()).getReader()
+    next()
+    equal((await reader.read()).value, `data: one${end}${end}`, 'it waited for more')
+    for (let at = 0; at < 4; at++) next()
+    let rest = ''
+    for (let one = await reader.read(); !one.done; one = await reader.read()) rest += one.value
+    equal(rest, `data: Wrong: (the key) é${end}${end}data: (the key)`)
+  }
+})
+
+test('what was stopped asks for no money', async () => {
+  let asked = 0
+  const send = purse({ key: 'k', fetch: async () => new Response('ok'), allow: () => { asked++; return true } })
+  for (let at = 0; at < ROUND; at++) await send('https://api.openai.com/v1/chat/completions')
+  await fails(send('https://api.openai.com/v1/chat/completions', { signal: AbortSignal.abort(new Error('stopped')) }))
+  equal(asked, 0)
 })

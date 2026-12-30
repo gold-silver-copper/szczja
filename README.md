@@ -80,7 +80,9 @@ passes on a short list of requests.
 
 The simulated application also runs from any static host, in any folder: serve `app/` and `src/` beside each
 other and open `app/index.html`. It takes no key there and keeps nothing: a reload begins
-anew, since every page of that host shares its storage. Real models and a lasting conversation need the companion.
+anew, since every page of that host shares its storage. Real models and a lasting conversation need
+the companion, or an address that serves nothing else. <https://szczja.mogy.la> is one: there you can give your own
+OpenAI key, which that browser keeps and sends to OpenAI alone. For an address of your own, change `isOurs` in `app/host.js`.
 
 ## What is real
 
