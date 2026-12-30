@@ -1,6 +1,7 @@
 import { run } from './agent.js'
+import { dress } from './cloth.js'
 import { contextSize } from './compact.js'
-import { light } from './field.js'
+import { cutName } from './name.js'
 import { systemPrompt } from './prompt.js'
 import { js } from './tool.js'
 import { createView, element } from './view.js'
@@ -68,6 +69,7 @@ function showPlace() {
 }
 
 async function draw() {
+  dress(chat.id).catch(() => {}) // it is only the dress
   view.clear()
   chat.transcript.forEach(view.entry) // at once: an entry that comes in between would be drawn twice
   showPlace()
@@ -197,7 +199,7 @@ addEventListener('account', showModels)
 await openChat()
 showModels()
 const notice = kernel.takeNotice()
-light($('field'), $('logo'), chat.resume && !notice)
+cutName($('name'))
 kernel.ready()
 
 if (real) {
