@@ -169,7 +169,7 @@ test('who never changed the interface gets a new original, and who did keeps the
   equal(await seen(GOOD), ['(Original)'])
   equal(await seen(SECOND), ['Original', '(The new original)'])
   equal(await seen(SECOND), ['Original', '(The new original)'])
-  equal(await seen(`${SECOND}\n// broken\nthrow new Error('no')`), ['Original', '(The new original)', 'The new original'], 'one that does not start is left again')
+  equal(await seen(`throw new Error('no')\n${SECOND}`), ['Original', '(The new original)', 'The new original'], 'one that does not start is left again')
   equal(await seen(SECOND, async supervisor => { await supervisor.write('main.js', `${GOOD}\n// mine`); await supervisor.apply('mine') }), ['Original', 'The new original', 'The new original', '(mine)'])
   equal(await seen(`${GOOD}\n// newer`), ['Original', 'The new original', 'The new original', '(mine)'])
 })
