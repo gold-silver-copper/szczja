@@ -282,3 +282,55 @@ test('an edit whose text overlaps itself is not exact, and a long log does not h
   assert.ok(seen.results.some(text => /occurs 2 times/.test(text)))
   assert.ok(seen.results.some(text => /more characters[^]*the reason/.test(text) && text.length < 33000))
 })
+
+// --- an example is tried before the version goes live
+
+// What Gemini Neon wrote for a word count. In a template string \\s is an s, so that it counted 200 words as one.
+const COUNTER = pattern => `await fs.edit('app/index.html', '<small id="context"></small>', '<small id="context"></small><small id="words"></small>')
+await fs.edit('app/main.js', 'input.oninput = keepDraft', \`input.oninput = () => { keepDraft(); $('words').textContent = input.value.trim().split(/${pattern}/).length + ' words' }\`)
+`
+const EXAMPLE = `({ document, Event }) => {
+  const input = document.querySelector('#input')
+  input.value = Array(200).fill('word').join(' ')
+  input.dispatchEvent(new Event('input'))
+  return RESULT
+}`
+const words = result => EXAMPLE.replace('RESULT', result)
+const SAYS_200 = "document.querySelector('#words').textContent === '200 words'"
+const countsWords = () => agentIn(page).locator('#input').fill('one two three').then(() => agentIn(page).locator('#words').textContent({ timeout: 1000 })).catch(() => 'nothing')
+
+test('a version that passes but does not do what was asked goes live without an example', async () => {
+  await wish([step(`${COUNTER('\\s+')}await apply('Count')`)], () => undefined)
+  assert.equal(await countsWords(), '1 words')
+})
+test('with an example it does not, and the model hears what happened', async () => {
+  const seen = await wish([step(`${COUNTER('\\s+')}await apply('Count', ${words("document.querySelector('#words').textContent")})`), { text: '<p>Hm.</p>' }], () => undefined)
+  assert.ok(seen.results.some(text => /your example did not work:\nIt returned this, and not true:\n1 words/.test(text)), seen.results.slice(1).join('\n---\n'))
+  assert.equal(await countsWords(), 'nothing')
+})
+test('a version whose example works goes live', async () => {
+  const seen = await wish([step(`${COUNTER('\\\\s+')}await apply('Count', ${words(SAYS_200)})`)], () => undefined)
+  assert.ok(isApplied(seen), seen.results.slice(1).join('\n---\n'))
+  assert.equal(await countsWords(), '3 words')
+  assert.equal(await agentIn(page).locator('#input').inputValue(), 'one two three', 'the example typed into the real page')
+})
+for (const [what, example, expected] of [
+  ['throws', "() => { throw new Error('no fox here') }", /did not work:\nno fox here/],
+  ['breaks the page', '(window) => { window.eval("setTimeout(() => nothing.at.all)"); return new Promise(resolve => setTimeout(resolve, 200, true)) }', /did not work:\n.*nothing/],
+  ['never ends', '() => new Promise(() => {})', /longer than 10 seconds/],
+]) test(`an example that ${what} keeps the version back`, async () => {
+  const seen = await wish([step(`${EDIT}\nawait apply('Red', ${example})`), { text: '<p>Hm.</p>' }], () => undefined)
+  assert.ok(!seen.isRed && seen.results.some(text => expected.test(text)), seen.results.slice(1).join('\n---\n'))
+})
+test('what an example keeps is found again there, and never here', async () => {
+  const example = `async window => {
+    const kernel = window.parent.szczja.connect(window)
+    await kernel.kv.set('fox', { tails: 9 })
+    await kernel.kv.delete('chats')
+    return (await kernel.kv.get('fox')).tails === 9 && await kernel.kv.get('chats') === undefined
+  }`
+  const seen = await wish([step(`${EDIT}\nawait apply('Red', ${example})`)], () => undefined)
+  assert.ok(seen.isRed, seen.results.slice(1).join('\n---\n'))
+  const real = await (await kernelOf(page)).evaluate(async kernel => [await kernel.kv.get('fox'), (await kernel.kv.get('chats')).length])
+  assert.deepEqual(real, [undefined, 1])
+})

@@ -8,6 +8,7 @@ import { focusAgent, signInPanel, toast, versionsPanel, welcome } from './panels
 const START_MS = 10000
 const ANSWER_MS = 4000
 const SETTLE_MS = 400
+const EXAMPLE_MS = 10000
 const stage = document.getElementById('stage')
 const statusLine = document.getElementById('status')
 const frames = new Set()
@@ -91,9 +92,10 @@ function api(frame) {
       async revert() { readOnly(); await store.replaceWork(await store.tree('live')) },
     },
     kv: {
-      get: key => store.get('app:' + key),
-      set: async (key, value) => { if (!probe) await store.set('app:' + key, value) },
-      delete: async key => { if (!probe) await store.remove('app:' + key) },
+      // What a page that is being tested keeps is gone with it, but it finds it again meanwhile.
+      get: async key => frame.kept.has(key) ? structuredClone(frame.kept.get(key)) : store.get('app:' + key),
+      set: async (key, value) => { probe ? frame.kept.set(key, structuredClone(value)) : await store.set('app:' + key, value) },
+      delete: async key => { probe ? frame.kept.set(key, undefined) : await store.remove('app:' + key) },
     },
     llm: probe ? frame.play.llm : {
       status: accounts.status,
@@ -110,8 +112,8 @@ function api(frame) {
     },
     versions: () => { readOnly(); return versionsPanel(panelActions) },
     signIn: () => { readOnly(); return signInPanel(accounts) },
-    /** Starts the edited code out of sight. Returns null, or what went wrong. */
-    async check() { readOnly(); return check() },
+    /** Starts the edited code out of sight. Returns null, or what went wrong. `example` gets its window, and throws if something is not as it should be. */
+    async check(example) { readOnly(); return check(undefined, example) },
     /** Runs exactly the code that `check` passed, as a new version, if it changes only the `expected` files. Replaces the calling page. */
     async commit(label, expected) {
       readOnly()
@@ -128,7 +130,7 @@ function openFrame(mode, tree) {
   const el = document.createElement('iframe')
   el.title = mode === 'probe' ? 'Test start' : 'Agent'
   el.className = 'waiting'
-  const frame = { el, mode, errors: [], play: mode === 'probe' ? playModel(accounts.status()) : null }
+  const frame = { el, mode, errors: [], kept: new Map(), play: mode === 'probe' ? playModel(accounts.status()) : null }
   frame.ready = new Promise(resolve => { frame.markReady = () => resolve(true) })
   frame.failed = new Promise(resolve => { frame.fail = resolve })
   frame.shown = new Promise(resolve => { frame.markShown = resolve })
@@ -171,8 +173,8 @@ function show(frame) {
 // with the page, so a mark without its lock is one that was left. It also keeps two tabs from testing at once.
 const TESTING = 'szczja.testing'
 
-/** Tests the draft, or `tree`. Returns null, or what went wrong. */
-const check = tree => navigator.locks.request(TESTING, async () => {
+/** Tests the draft, or `tree`, and then lets `example` use it. Returns null, or what went wrong. */
+const check = (tree, example) => navigator.locks.request(TESTING, async () => {
   tested = null
   const trial = await store.freeze(tree)
   if (!trial.files.has('app/index.html')) return 'app/index.html is missing'
@@ -185,6 +187,13 @@ const check = tree => navigator.locks.request(TESTING, async () => {
     if (!started) return `The page did not call kernel.ready() within ${START_MS / 1000} seconds`
     const deaf = await rehearse(frame, ANSWER_MS)
     if (frame.errors.length || deaf) return ['In the rehearsal:', ...frame.errors, deaf].filter(Boolean).join('\n')
+    if (example) {
+      const wrong = await Promise.race([
+        (async () => example(frame.el.contentWindow))().then(() => null, error => error?.message ?? String(error)),
+        sleep(EXAMPLE_MS).then(() => `It took longer than ${EXAMPLE_MS / 1000} seconds. It gets a window, and cannot use fs or apply.`),
+      ])
+      if (frame.errors.length || wrong) return ['It starts and answers, but your example did not work:', wrong, ...frame.errors].filter(Boolean).join('\n')
+    }
     tested = trial
     return null
   } finally { closeFrame(frame); localStorage.removeItem(TESTING) }

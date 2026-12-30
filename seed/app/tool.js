@@ -64,7 +64,8 @@ export const js = {
   description: `Run JavaScript in your page: the body of an async function. You get what it returns and logs. In scope, all async:
 fs.list(), fs.read(path), fs.write(path, text), fs.remove(path), fs.changed(), fs.revert(): a draft of your files. Nothing runs until apply.
 fs.edit(path, old, new): replaces a piece of a file. old must be copied exactly and occur once.
-apply(note): starts the draft out of sight and tests it. If it fails you get the reason and nothing changes. If it passes, it replaces this page and the chat goes on there. Call it last.
+apply(note, example): starts the draft out of sight and tests it. If it fails you get the reason and nothing changes. If it passes, it replaces this page and the chat goes on there. Call it last.
+example is a function that gets the window of that draft once it has answered a message. Do there what the user will do with the new thing and return true if it works. Anything else is shown to you, and nothing goes live: async ({ document }) => { document.querySelector('#new').click(); return document.body.innerText.includes('…') }
 show(nodeOrHtml): puts something live in the chat.
 Everything else a web page can do is yours too: fetch, the DOM, imports from a CDN, WebGPU, audio, workers.
 Return only what you need: files can be long. Look first, then change and apply in a later step. Each step says what it changed, and if any of it fails nothing is applied.`,
@@ -105,7 +106,7 @@ Return only what you need: files can be long. Look first, then change and apply 
       edit: changing(edit, (line, path) => `${path} (line ${line})`),
       remove: changing(remove, (_, path) => `${path} (removed)`),
     }
-    const apply = wrap(async note => {
+    const apply = wrap(async (note, example) => {
       if (isOver) throw new Error('This step is over, so nothing was applied.')
       if (refuse) throw new Error(`${refuse} Nothing was applied.`)
       const names = await changed()
@@ -113,7 +114,10 @@ Return only what you need: files can be long. Look first, then change and apply 
       const strange = told ? names.filter(name => !told.has(name)) : []
       for (const name of strange) told.add(name)
       if (strange.length) throw new Error(`Nothing was applied. The draft also has changes that you did not make: ${strange.join(', ')}. They came while you worked, perhaps from another chat. Look at them. Apply again if they may go live too, or else ask the user.`)
-      const problem = await kernel.check()
+      const problem = await kernel.check(example && (async window => {
+        const value = await example(window)
+        if (value !== true) throw new Error(`It returned this, and not true:\n${clip(print(value), 4000)}`)
+      }))
       if (problem) throw new Error(`Rejected. The running version is untouched. The test said:\n${problem}`)
       after = () => kernel.commit(note, names)
       files = names
