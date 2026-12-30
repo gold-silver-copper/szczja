@@ -34,6 +34,17 @@ export async function serve({ hurry = false } = {}) {
 /** The running agent: the only frame that is not waiting. */
 export const agentIn = page => page.frameLocator('#stage iframe:not(.waiting)')
 
+/** Resolves once the agent is at rest: no dot in the title, and nothing asked of the model for a moment. */
+export async function atRest(page, mock, title) {
+  const end = Date.now() + 60000
+  for (let calm = 0, seen = -1; calm < 6; await new Promise(resolve => setTimeout(resolve, 100))) {
+    if (Date.now() > end) throw new Error(`The agent is not at rest after a minute. The title is "${await page.title().catch(String)}".`)
+    const isCalm = seen === mock.requests.length && await page.title().catch(() => '') === title
+    calm = isCalm ? calm + 1 : 0
+    seen = mock.requests.length
+  }
+}
+
 /** Signs the page in to the scripted model. */
 export async function connectTo(origin, page) {
   await page.locator('#account:enabled').click()
@@ -48,7 +59,7 @@ async function answer(mock, request, response, url) {
   let body = ''
   for await (const part of request) body += part
   mock.requests.push(JSON.parse(body))
-  const turn = mock.script.shift() ?? { text: `<p>pong ${mock.requests.at(-1).messages.findLast(({ role }) => role === 'user').content}</p>` }
+  const turn = await mock.think?.(mock.requests.at(-1).messages) ?? mock.script.shift() ?? { text: `<p>pong ${mock.requests.at(-1).messages.findLast(({ role }) => role === 'user').content}</p>` }
   const send = data => response.write(`data: ${JSON.stringify(data)}\n\n`)
   response.writeHead(200, { 'content-type': 'text/event-stream' })
   const pause = () => new Promise(resolve => setTimeout(resolve, turn.slow ?? 0))
@@ -57,8 +68,8 @@ async function answer(mock, request, response, url) {
   if (turn.slow && turn.text) { send({ choices: [{ delta: { content: turn.text.slice(0, 40) } }] }); await pause(); turn.text = turn.text.slice(40) }
   if (turn.text) send({ choices: [{ delta: { content: turn.text } }] })
   for (const [index, [name, args]] of (turn.calls ?? []).entries()) {
-    send({ choices: [{ delta: { tool_calls: [{ index, id: `call-${mock.requests.length}-${index}`, function: { name, arguments: JSON.stringify(args) } }] } }] })
+    send({ choices: [{ delta: { tool_calls: [{ index, id: `call-${mock.requests.length}-${index}`, function: { name, arguments: typeof args === 'string' ? args : JSON.stringify(args) } }] } }] })
   }
-  send({ choices: [{ delta: {}, finish_reason: turn.calls ? 'tool_calls' : 'stop' }] })
+  send({ choices: [{ delta: {}, finish_reason: turn.finish ?? (turn.calls ? 'tool_calls' : 'stop') }] })
   response.end('data: [DONE]\n\n')
 }

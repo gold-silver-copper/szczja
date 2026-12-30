@@ -241,13 +241,13 @@ test('the cut never separates a step from its result', () => {
   assert.equal(cutPoint(transcript, 5000), -1)
 })
 
-test('compacting keeps the end, lists changed files and builds on the last summary', async () => {
-  const edit = { calls: [{ id: '1', name: 'js', args: JSON.stringify({ note: 'n', code: "await fs.edit('app/fox.js', 'a', 'b')" }) }], usage: { input: 9000, cached: 0, output: 0 } }
-  const chat = { transcript: [{ role: 'user', text: words(3000, 'old') }, said('', edit), { role: 'tool', id: '1', name: 'edit', text: 'ok' }, { role: 'user', text: words(2500, 'new') }, said('sure', { usage: edit.usage })] }
+test('compacting keeps the end, lists the files that went live and builds on the last summary', async () => {
+  const edit = { calls: [{ id: '1', name: 'js', args: JSON.stringify({ note: 'n', code: "await fs.edit('app/never.js', 'a', 'b')" }) }], usage: { input: 9000, cached: 0, output: 0 } }
+  const chat = { transcript: [{ role: 'user', text: words(3000, 'old') }, said('', edit), { role: 'tool', id: '1', name: 'js', text: 'ok', files: ['app/fox.js'] }, { role: 'user', text: words(2500, 'new') }, said('sure', { usage: edit.usage })] }
   const llm = scripted(SUMMARY, `${SUMMARY} Again.`)
   assert.equal(await compact({ chat, llm, model: 'm', window: 8000 }), true)
   assert.deepEqual(chat.transcript.map(({ role }) => role), ['user', 'assistant', 'tool', 'summary', 'user', 'assistant'])
-  assert.equal(chat.transcript[3].text, `${SUMMARY}\n\nFiles changed: app/fox.js`)
+  assert.equal(chat.transcript[3].text, `${SUMMARY}\n\nWent live: app/fox.js`)
   assert.deepEqual(visible(chat.transcript).map(({ role }) => role), ['user', 'user', 'assistant'])
   assert.ok(contextSize(chat.transcript) < 3000, 'old counts must not be believed')
   assert.equal(llm.bodies[0].tools, undefined)
@@ -257,7 +257,7 @@ test('compacting keeps the end, lists changed files and builds on the last summa
   await compact({ chat, llm, model: 'm', window: 8000 })
   assert.match(llm.bodies[1].messages[1].content, /summary-so-far>\nGoal: a fox/)
   assert.doesNotMatch(llm.bodies[1].messages[1].content, /old old/)
-  assert.match(chat.transcript.findLast(({ role }) => role === 'summary').text, /Again\.\n\nFiles changed: app\/fox\.js$/)
+  assert.match(chat.transcript.findLast(({ role }) => role === 'summary').text, /Again\.\n\nWent live: app\/fox\.js$/)
 })
 
 test('a chat far over the limit is read in pieces, and a failed summary changes nothing', async () => {
@@ -288,6 +288,19 @@ test('the agent compacts before the limit, and once more if it is refused', asyn
   await assert.rejects(go(scripted(refuse, SUMMARY, refuse), long().map(entry => ({ ...entry, text: entry.text.repeat(8) })), undefined), /maximum context length/)
   for (const text of ['prompt is too long: 213462 tokens > 200000 maximum', 'Your input exceeds the context window of this model', 'The input token count (1196265) exceeds the maximum number of tokens allowed']) assert.match(text, TOO_LONG)
   assert.doesNotMatch('Rate limit reached', TOO_LONG)
+})
+
+test('a step returns no more than the model can take, also once a refusal has said how little that is', async () => {
+  const call = () => events({ choices: [{ delta: { tool_calls: [{ index: 0, id: '1', function: { name: 'js', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] })
+  const refuse = () => json({ error: { message: 'Request too large for model `x` on tokens per minute (TPM): Limit 8000, Requested 9293, please reduce your message size and try again.', code: 'rate_limit_exceeded' } }, 413)
+  const go = async (answers, transcript) => {
+    let given
+    const js = { name: 'js', description: '', parameters: {}, run: async (_, { most }) => { given = most; return { text: 'ok' } } }
+    await run({ chat: { transcript, queue: ['go on'], resume: false }, llm: scripted(...answers), model: 'm', window: 32000, system: 's', tools: [js], context: {}, save: async () => {}, on: {} })
+    return given
+  }
+  assert.equal(await go([call, 'fine'], []), 32000)
+  assert.equal(await go([refuse, SUMMARY, call, 'fine'], [{ role: 'user', text: words(5000) }, said(words(2500))]), 8000)
 })
 
 test('Markdown from models that insist on it', () => {

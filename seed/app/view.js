@@ -37,14 +37,19 @@ export function createView(log) {
 
   function step({ id, args }) {
     const { note, code: source } = parseArgs(args)
-    const node = element('details', { className: 'step' }, element('summary', { textContent: note ?? 'A step' }), code(source ?? args, 'js'))
+    const ran = element('code', { textContent: source ?? args })
+    const node = element('details', { className: 'step' }, element('summary', { textContent: note ?? 'A step' }), element('pre', {}, ran))
+    // Only while it is open: Safari takes over a second for each frame with long coloured code in a closed one.
+    let fade = () => {}
+    node.ontoggle = () => { fade(); fade = node.open ? highlight(ran, 'js') : () => {} }
     node.dataset.state = 'waiting'
     steps.set(id, node)
     return node
   }
 
   function draw(entry) {
-    if (entry.role === 'user') {
+    if (entry.role === 'user' && entry.text.startsWith('[kernel] ')) add(element('p', { className: 'note', textContent: entry.text.slice(9) }))
+    else if (entry.role === 'user') {
       turn = live = thought = null
       const [first, ...rest] = entry.text.split('\n')
       const ran = first.startsWith('! ')

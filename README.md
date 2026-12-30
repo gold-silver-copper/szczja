@@ -24,6 +24,7 @@ The agent can read your keys and chats, and it asks nobody before it does someth
 ```sh
 node --test test/unit.test.mjs test/local.test.mjs
 BROWSER=chromium node --test test/browser.test.mjs   # needs Playwright
+BROWSER=chromium node --test test/landing.test.mjs test/wishes.test.mjs test/race.test.mjs   # changes that must land, or must not
 ```
 
 It is [szcz](https://github.com/gold-silver-copper/szcz) under a new name. The earlier szczja, with voice, several agents and a sandbox, is in the history up to `92bc9d1`.

@@ -20,15 +20,18 @@ function guess(text) {
   return /^[^={}()]*[{][^(){}=]*:[^=>]*}/.test(text) ? 'css' : 'js'
 }
 
-/** Colours the code in `node`, which must hold a single piece of text. */
+/** Colours the code in `node`, which must hold a single piece of text. Returns what takes the colours away again. */
 export function highlight(node, language) {
   const text = node.firstChild
-  if (!works || text?.nodeType !== Node.TEXT_NODE || text.length > 60000) return
+  if (!works || text?.nodeType !== Node.TEXT_NODE || text.length > 60000) return () => {}
+  const undo = []
   for (const match of text.data.matchAll(RULES[language] ?? RULES[guess(text.data)])) {
     const kind = KINDS.find(name => match.groups[name] !== undefined)
     const range = new Range()
     range.setStart(text, match.index)
     range.setEnd(text, match.index + match[0].length)
-    CSS.highlights.get(kind).add(range)
+    const colour = CSS.highlights.get(kind).add(range)
+    undo.push(() => colour.delete(range))
   }
+  return () => undo.forEach(work => work())
 }

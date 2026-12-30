@@ -56,7 +56,7 @@ test('the agent rewrites itself and carries on in the new version', async () => 
   await connect()
   server.mock.script = [
     { calls: [js(`return fs.read(${JSON.stringify('app/style.css')})`)] },
-    { calls: [write('app/extra.js', "document.body.style.backgroundColor = 'rgb(1, 2, 3)'\n"), edit('app/main.js', "import { js } from './tool.js'", "import { js } from './tool.js'\nimport './extra.js'"), apply('Go dark')] },
+    { calls: [write('app/extra.js', "document.body.style.backgroundColor = 'rgb(1, 2, 3)'\n"), edit('app/main.js', "import { dress } from './cloth.js'", "import { dress } from './cloth.js'\nimport './extra.js'"), apply('Go dark')] },
     { text: '<p>I am <strong>dark</strong> now.' },
   ]
   await say('go dark')
@@ -95,7 +95,7 @@ for (const [what, [path, content, expected]] of Object.entries(breakages)) {
     server.mock.script = [{ calls: [write(path, content), apply('Oops')] }, { text: 'It was rejected.' }]
     await say('break yourself')
     await agent().getByText('It was rejected.').waitFor()
-    const answer = last(last(server.mock.requests).messages).content
+    const answer = last(last(server.mock.requests).messages.filter(({ role }) => role === 'tool')).content
     assert.match(answer, /Rejected/)
     assert.match(answer, expected)
     await page.reload()
@@ -174,9 +174,9 @@ test('a test start that never finished is reported', async () => {
   await page.getByText('never finished its test').waitFor()
   await say('go on')
   await agent().getByText('I see.').waitFor()
-  const { messages } = last(server.mock.requests)
+  // The one after it reminds the model of its draft.
+  const { messages } = server.mock.requests.find(({ messages }) => last(messages).content === 'go on')
   assert.match(messages.at(-2).content, /last test start never finished/)
-  assert.equal(messages.at(-1).content, 'go on')
 })
 
 test('the rehearsal speaks the language of every provider', async () => {
@@ -255,8 +255,12 @@ test('answers are HTML that cannot do anything', async () => {
   await page.screenshot({ path: `shots/${name}-answer.png` })
   await page.emulateMedia({ colorScheme: 'dark' })
   await agent().locator('.step').nth(2).locator('summary').click()
+  await page.waitForFunction(() => { const { CSS } = document.querySelector('#stage iframe:not(.waiting)').contentWindow; return !CSS.highlights || CSS.highlights.get('string').size }) // coloured once it is open
   await page.screenshot({ path: `shots/${name}-answer-dark.png` })
   await page.screenshot({ path: `shots/${name}-steps-open.png` })
+  await agent().locator('.step').nth(2).locator('summary').click()
+  await page.waitForFunction(() => { const { CSS } = document.querySelector('#stage iframe:not(.waiting)').contentWindow; return !CSS.highlights || !CSS.highlights.get('string').size }) // and no longer
+  await agent().locator('.step').nth(2).locator('summary').click()
   await page.setViewportSize({ width: 390, height: 780 })
   await page.screenshot({ path: `shots/${name}-phone.png` })
   assert.equal(await agent().locator('html').evaluate(root => root.scrollWidth > root.clientWidth), false, 'no sideways scrolling')

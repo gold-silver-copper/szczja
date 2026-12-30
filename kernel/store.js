@@ -1,5 +1,5 @@
-// A tree is a Map of path -> text. `work` is what the agent edits, `live` is what
-// runs, `seed` is what the site shipped. Snapshots are versions of `live`.
+// A tree is a Map of path -> text. `work` is what the agent edits, `test` is a copy
+// of it that is being tested, `live` is what runs, `seed` is what the site shipped. Snapshots are versions of `live`.
 let opening
 const open = () => opening ??= new Promise((resolve, reject) => {
   const request = indexedDB.open('szczja-pi', 1)
@@ -55,17 +55,45 @@ export const sound = tree => tree instanceof Map && typeof tree.get('app/index.h
 
 const KEEP = 40
 
-/** Makes `files` what runs, as a new version. */
-export const publish = (label, files, names = ['live', 'work']) => everything(async (trees, snapshots, kv) => {
+/** Puts `files` under `names`, `live` among them, as a new version. */
+async function enter(label, files, names, trees, snapshots, kv) {
   for (const name of names) trees.put(files, name)
-  kv.put(await done(snapshots.add({ label, time: Date.now(), tree: files })), 'head')
+  const before = await done(kv.get('head'))
+  kv.put(await done(snapshots.add({ label, time: Date.now(), tree: files, before })), 'head')
   const ids = await done(snapshots.getAllKeys())
-  // The first snapshot is the original, and always stays.
-  for (const old of ids.slice(1, Math.max(1, ids.length - KEEP + 1))) snapshots.delete(old)
+  // The first snapshot is the original, and always stays. So does the one to go back to.
+  for (const old of ids.slice(1, Math.max(1, ids.length - KEEP + 1))) if (old !== before) snapshots.delete(old)
+}
+
+/** What the site ships: on the first visit, as an update, or to start over. With `work` only if that is still the draft. */
+export const plant = (label, seed, work) => everything(async (trees, snapshots, kv) => {
+  if (work && changes(work, await done(trees.get('work'))).length) throw new Error('The draft changed meanwhile.')
+  await enter(label, seed, ['seed', 'live', 'work'], trees, snapshots, kv)
 })
 
-/** What the site ships: on the first visit, as an update, or to start over. */
-export const plant = (label, seed) => publish(label, seed, ['seed', 'live', 'work'])
+/** Copies the draft, or `tree`, to `test`: what is tested, and then promoted, whatever happens to the draft meanwhile. */
+export const freeze = tree => transact(['trees', 'kv'], 'readwrite', async (trees, kv) => {
+  const files = tree ?? await done(trees.get('work'))
+  trees.put(files, 'test')
+  return { files, head: await done(kv.get('head')) }
+})
+
+/**
+ * Makes what `freeze` returned live, as a new version. Later edits stay in the draft. Refuses if another version went
+ * live since, which this one would undo, or if it is not what `expected` says, if given: the text of each changed file.
+ */
+export const promote = (label, { files, head }, expected) => everything(async (trees, snapshots, kv) => {
+  if (await done(kv.get('head')) !== head) throw new Error('Another version went live since the test. Look at the files again, then apply again.')
+  const [live, work] = (await Promise.all(['live', 'work'].map(name => done(trees.get(name)))))
+    .map((tree, i) => tree instanceof Map ? tree : new Map(i ? files : [])) // a broken version may have spoilt them
+  const changed = changes(live, files)
+  const strange = expected ? changed.filter(name => !expected.has(name) || expected.get(name) !== files.get(name)) : []
+  if (strange.length) throw new Error(`The draft got changes that you did not make: ${strange.join(', ')}. Look at them, then apply again if they may go live too.`)
+  // Where the draft is as the old version was, it has no edit of its own, and must not undo the new one later.
+  for (const name of changed) if (work.get(name) === live.get(name)) files.has(name) ? work.set(name, files.get(name)) : work.delete(name)
+  trees.put(work, 'work')
+  await enter(label, files, ['live'], trees, snapshots, kv)
+})
 
 export const versions = () => transact(['snapshots', 'kv'], 'readonly', async (snapshots, kv) => {
   const [all, head] = [await done(snapshots.getAll()), await done(kv.get('head'))]
@@ -78,16 +106,21 @@ export const restore = id => everything(async (trees, snapshots, kv) => {
   kv.put(id, 'head')
 })
 
-/** Goes back to the last sound version after a failed start. `work` keeps the broken code, to be repaired. */
-export const stepBack = () => everything(async (trees, snapshots, kv) => {
+/**
+ * Goes back from `failed` to the version before it, or to an older one if that is not sound. `work` keeps the broken
+ * code, to be repaired. Nothing happens if something else is live by now, which `isLate` says.
+ */
+export const stepBack = failed => everything(async (trees, snapshots, kv) => {
   const all = await done(snapshots.getAll())
   const head = await done(kv.get('head'))
-  const from = all.findIndex(({ id }) => id === head)
-  const to = all.slice(0, Math.max(from, 0)).findLast(({ tree }) => sound(tree))
+  if (head !== failed) return { isLate: true }
+  const from = all.find(({ id }) => id === head)
+  const older = all.filter(({ id, tree }) => id < from?.id && sound(tree))
+  const to = older.find(({ id }) => id === from.before) ?? older.at(-1)
   if (!to) return null
   trees.put(to.tree, 'live')
   kv.put(to.id, 'head')
-  return { from: all[from].label, to: to.label }
+  return { from: from.label, to: to.label }
 })
 
 /** Deletes all of it, even if it cannot be opened any more. */
