@@ -191,6 +191,7 @@ try {
   { // the address that serves nothing else, where one can give a key; OpenAI is made up
     const secret = 'sk-made-up-1234'
     const sent = []
+    let models
     const types = { html: 'text/html', js: 'text/javascript', css: 'text/css' }
     const context = await browser.newContext()
     await context.route('https://szczja.mogy.la/**', async route => {
@@ -203,6 +204,7 @@ try {
       const request = route.request()
       const { pathname } = new URL(request.url())
       if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: open })
+      if (pathname === '/v1/models') await models
       const { authorization } = await request.allHeaders()
       sent.push({ pathname, authorization })
       if (authorization !== `Bearer ${secret}`) return route.fulfill({ status: 401, headers: open, json: { error: { message: 'no' } } })
@@ -215,6 +217,15 @@ try {
     await page.goto('https://szczja.mogy.la/app/index.html')
     await page.getByText('(simulated: no model is used)').waitFor()
     await live.locator('textarea').waitFor()
+    await page.locator('#account').click()
+    let answer
+    models = new Promise(resolve => { answer = resolve })
+    await page.locator('#secret').fill(secret)
+    await page.getByRole('button', { name: 'Use it' }).click()
+    await page.getByRole('button', { name: 'Not now' }).click()
+    answer()
+    await wait(1000)
+    must(await page.evaluate(() => !sessionStorage.getItem('openai-key') && !localStorage.getItem('openai-key')), 'It kept a key after the user had changed their mind')
     await page.locator('#account').click()
     await page.locator('#secret').fill('sk-wrong')
     await page.getByRole('button', { name: 'Use it' }).click()

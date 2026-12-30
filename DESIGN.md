@@ -131,7 +131,8 @@ wait for the journal.
 
 At an address that serves nothing else the page takes the user's own key. The page keeps it in the storage of that
 address, for the tab or, if asked, for longer, and hands it to the worker, whose `fetch` carries it to OpenAI alone.
-The interface has an opaque origin and a policy that connects to nothing, so it reaches neither. This is weaker than the
+The interface has an opaque origin and a policy that connects to nothing, so it reaches neither. It can
+still send messages in the user's name, and they cost money, so `app/purse.js` has the page ask after each hundred. This is weaker than the
 companion: any script of the page's own files, and any browser extension that may read the page, could take the key. A
 static host sends no header of ours, so the page looks itself whether another site shows it in a frame, and then takes
 and uses no key. It must never share its address with another project, which would share its storage.

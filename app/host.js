@@ -18,7 +18,7 @@ const isCompanion = location.hostname === '127.0.0.1'
  * Addresses that serve this application and nothing else, so what it keeps there is its own. Only there may a
  * user give a key, and not while another site shows this page in a frame, where a click could be led astray.
  */
-const isOurs = ['szczja.mogy.la'].includes(location.hostname) && location.protocol === 'https:' && window.top === window
+const isOurs = ['https://szczja.mogy.la'].includes(location.origin) && window.top === window
 const KEY = 'openai-key'
 const key = isOurs ? sessionStorage.getItem(KEY) ?? localStorage.getItem(KEY) : null
 const frame = new URL('frame.html', import.meta.url)
@@ -54,6 +54,7 @@ const agents = connect(worker, {
     const files = supervisor.changes().map(({ name, before, after }) => `${name} ${before === null ? 'is new' : `goes from ${before} to ${after} characters`}`)
     return ask(`${agent} wants to change its interface. It says: "${String(args.note).slice(0, 200)}". ${files.join(', ') || 'No file changes'}.`, 'Allow', 'Do not allow', signal)
   },
+  spend: () => ask('szczja has sent many requests to OpenAI, which cost money. They are yours, or those of an interface that an agent changed. Go on?', 'Go on', 'Send no more'),
   draft: () => supervisor.draft(),
   write: ({ name, content }) => supervisor.write(name, content),
   apply: note => supervisor.apply(note),
@@ -124,18 +125,19 @@ function account() {
   $('account').textContent = key ? 'Your key' : 'Use your key'
   $('account').hidden = false
   $('account').onclick = () => { problem.textContent = ''; dialog.showModal() }
-  dialog.onclose = () => { $('secret').value = '' }
+  let attempt = 0
+  dialog.onclose = () => { attempt++; $('secret').value = '' } // and what is being tried is not kept
   form.querySelector('[value=close]').onclick = () => dialog.close()
   form.querySelector('[value=forget]').hidden = !key
   form.querySelector('[value=forget]').onclick = () => keep(null)
   form.onsubmit = async event => {
     event.preventDefault()
-    const value = $('secret').value.trim()
+    const [value, remember, mine] = [$('secret').value.trim(), $('remember').checked, ++attempt]
     problem.textContent = ''
     try {
       await agents.call('check', { key: value })
-      keep(value, $('remember').checked)
-    } catch (error) { problem.textContent = error.message }
+      if (mine === attempt) keep(value, remember)
+    } catch (error) { if (mine === attempt) problem.textContent = error.message }
   }
 }
 if (isOurs) account()

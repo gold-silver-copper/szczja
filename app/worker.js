@@ -9,6 +9,7 @@ import { connect } from '../src/host/rpc.js'
 import { approval, authorized, bearer, memoryStore, openai, openRuntime, Player } from '../src/index.js'
 import { sound } from '../src/providers/scripted-call.js'
 import { crew, demo } from './crew.js'
+import { purse } from './purse.js'
 
 /** A call that nobody can hang up must not cost money for ever: two minutes, in ticks. */
 const LONELY = 120
@@ -22,7 +23,7 @@ const shown = new Map()
 
 const OPENAI = 'https://api.openai.com'
 /** The user's own key, at an address that is ours. It goes to OpenAI and nowhere else. */
-const direct = key => authorized(fetch.bind(globalThis), OPENAI, bearer(key))
+const direct = key => purse({ key, fetch: authorized(fetch.bind(globalThis), OPENAI, bearer(key)), allow: () => page.call('spend') })
 /** What the companion lends, which has the key. */
 const live = token => openai({
   fetch: authorized(fetch.bind(globalThis), location.origin, { 'x-rig-token': token }),
@@ -36,6 +37,7 @@ const page = connect(globalThis, {
     let answer
     try { answer = await direct(key)(`${OPENAI}/v1/models`) } catch { throw new Error('OpenAI could not be reached, or that is no key.') }
     if (answer.status === 401) throw new Error('OpenAI does not know that key.')
+    if (!answer.ok && answer.status !== 403) throw new Error(`OpenAI could not say whether the key is good (${answer.status}). Try again later.`)
   },
   async start({ token, key, database }) {
     const store = database ? await browserStore(database) : memoryStore()
