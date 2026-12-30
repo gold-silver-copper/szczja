@@ -65,7 +65,7 @@ export const js = {
 fs.list(), fs.read(path), fs.write(path, text), fs.remove(path), fs.changed(), fs.revert(): a draft of your files. Nothing runs until apply.
 fs.edit(path, old, new): replaces a piece of a file. old must be copied exactly and occur once.
 apply(note, example): starts the draft out of sight and tests it. If it fails you get the reason and nothing changes. If it passes, it replaces this page and the chat goes on there. Call it last.
-example is a function that gets the window of that draft once it has answered a message. Do there what the user will do with the new thing and return true if it works. Anything else is shown to you, and nothing goes live: async ({ document }) => { document.querySelector('#new').click(); return document.body.innerText.includes('…') }
+example is a function that gets the window of that draft. It has answered a message and is back at its start page, where its chats are listed and a click opens one. What it saves is thrown away. Do there what the user will do with the new thing and return true if it works. Anything else is shown to you, and nothing goes live: async ({ document }) => { document.querySelector('#new').click(); return document.body.innerText.includes('…') }
 show(nodeOrHtml): puts something live in the chat.
 Everything else a web page can do is yours too: fetch, the DOM, imports from a CDN, WebGPU, audio, workers.
 Return only what you need: files can be long. Look first, then change and apply in a later step. Each step says what it changed, and if any of it fails nothing is applied.`,

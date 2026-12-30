@@ -42,6 +42,8 @@ window.szczja = {
   },
 }
 
+const placeOf = ({ hash }) => decodeURIComponent(hash.slice(1))
+
 function api(frame) {
   const probe = frame.mode === 'probe'
   const readOnly = () => { if (probe) throw new Error('This is a test start; nothing may be changed from it') }
@@ -103,10 +105,10 @@ function api(frame) {
       choose: accounts.choose,
       request: accounts.request,
     },
-    /** The part of the page address after #, which names the open chat. */
+    /** The part of the page address after #, which names the open chat. A page that is being tested has one of its own. */
     route: {
-      get: () => decodeURIComponent(location.hash.slice(1)),
-      push(id) { if (!probe) history.pushState(null, '', '#' + encodeURIComponent(id)) },
+      get: () => probe ? frame.place : placeOf(location),
+      push(id) { if (probe) frame.place = id; else history.pushState(null, '', '#' + encodeURIComponent(id)) },
       href: id => `${location.pathname}${location.search}#${encodeURIComponent(id)}`,
       title(text) { if (!probe) document.title = text ? `${text} - szczja` : 'szczja' },
     },
@@ -130,7 +132,7 @@ function openFrame(mode, tree) {
   const el = document.createElement('iframe')
   el.title = mode === 'probe' ? 'Test start' : 'Agent'
   el.className = 'waiting'
-  const frame = { el, mode, errors: [], kept: new Map(), play: mode === 'probe' ? playModel(accounts.status()) : null }
+  const frame = { el, mode, errors: [], kept: new Map(), place: placeOf(location), play: mode === 'probe' ? playModel(accounts.status()) : null }
   frame.ready = new Promise(resolve => { frame.markReady = () => resolve(true) })
   frame.failed = new Promise(resolve => { frame.fail = resolve })
   frame.shown = new Promise(resolve => { frame.markShown = resolve })
@@ -173,6 +175,21 @@ function show(frame) {
 // with the page, so a mark without its lock is one that was left. It also keeps two tabs from testing at once.
 const TESTING = 'szczja.testing'
 
+/** Brings a page that is being tested to its start page, and keeps its links to itself: they are meant for this window. */
+async function bringHome(frame) {
+  const page = frame.el.contentWindow
+  const go = place => { frame.place = place; page.dispatchEvent(new Event('hashchange')) }
+  page.addEventListener('click', event => {
+    const link = event.target.closest?.('a[href]')
+    if (!link) return
+    event.preventDefault()
+    if (link.pathname === location.pathname && link.origin === location.origin) go(placeOf(link))
+  }, true)
+  await sleep(SETTLE_MS) // its answer is shown a moment before it is saved
+  go('')
+  await sleep(SETTLE_MS)
+}
+
 /** Tests the draft, or `tree`, and then lets `example` use it. Returns null, or what went wrong. */
 const check = (tree, example) => navigator.locks.request(TESTING, async () => {
   tested = null
@@ -188,6 +205,7 @@ const check = (tree, example) => navigator.locks.request(TESTING, async () => {
     const deaf = await rehearse(frame, ANSWER_MS)
     if (frame.errors.length || deaf) return ['In the rehearsal:', ...frame.errors, deaf].filter(Boolean).join('\n')
     if (example) {
+      await bringHome(frame)
       const wrong = await Promise.race([
         (async () => example(frame.el.contentWindow))().then(() => null, error => error?.message ?? String(error)),
         sleep(EXAMPLE_MS).then(() => `It took longer than ${EXAMPLE_MS / 1000} seconds. It gets a window, and cannot use fs or apply.`),

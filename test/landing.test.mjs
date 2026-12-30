@@ -334,3 +334,19 @@ test('what an example keeps is found again there, and never here', async () => {
   const real = await (await kernelOf(page)).evaluate(async kernel => [await kernel.kv.get('fox'), (await kernel.kv.get('chats')).length])
   assert.deepEqual(real, [undefined, 1])
 })
+test('an example starts at the start page, and a chat it opens is opened there only', async () => {
+  const example = `async ({ document }) => {
+    const pause = () => new Promise(resolve => setTimeout(resolve, 500))
+    const home = document.body.classList.contains('home')
+    const link = document.querySelector('#chats a')
+    const title = link.textContent
+    link.click()
+    await pause()
+    return home && title === 'Make it red' && !document.body.classList.contains('home') && document.querySelector('#log h2').textContent === title
+  }`
+  let place
+  const seen = await wish([step(`${EDIT}\nawait apply('Red', ${example})`)], () => { place = page.url(); return undefined })
+  assert.ok(seen.isRed, seen.results.slice(1).join('\n---\n'))
+  assert.equal(page.url(), place)
+  assert.equal(await agentIn(page).getByRole('heading', { name: 'Make it red' }).count(), 1)
+})
