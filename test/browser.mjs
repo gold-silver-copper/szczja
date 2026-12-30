@@ -227,6 +227,7 @@ try {
     await wait(1000)
     must(await page.evaluate(() => !sessionStorage.getItem('openai-key') && !localStorage.getItem('openai-key')), 'It kept a key after the user had changed their mind')
     await page.locator('#account').click()
+    must(await page.locator('#secret').evaluate(input => input.type === 'text' && getComputedStyle(input).webkitTextSecurity === 'disc'), 'The key can be read over a shoulder, or is taken for a password')
     await page.locator('#secret').fill('sk-wrong')
     await page.getByRole('button', { name: 'Use it' }).click()
     await page.getByText('OpenAI does not know that key.').waitFor()
