@@ -59,14 +59,14 @@ const KEEP = 40
 export const publish = (label, files, names = ['live', 'work'], tested) => everything(async (trees, snapshots, kv) => {
   if (tested && changes(tested, await done(trees.get('work'))).length) throw new Error('The files changed since they were tested. Look at them, then apply again.')
   for (const name of names) trees.put(files, name)
-  kv.put(await done(snapshots.add({ label, time: Date.now(), tree: files })), 'head')
+  kv.put(await done(snapshots.add({ label, time: Date.now(), tree: files, before: await done(kv.get('head')) })), 'head')
   const ids = await done(snapshots.getAllKeys())
   // The first snapshot is the original, and always stays.
   for (const old of ids.slice(1, Math.max(1, ids.length - KEEP + 1))) snapshots.delete(old)
 })
 
 /** What the site ships: on the first visit, as an update, or to start over. */
-export const plant = (label, seed) => publish(label, seed, ['seed', 'live', 'work'])
+export const plant = (label, seed, work) => publish(label, seed, ['seed', 'live', 'work'], work)
 
 export const versions = () => transact(['snapshots', 'kv'], 'readonly', async (snapshots, kv) => {
   const [all, head] = [await done(snapshots.getAll()), await done(kv.get('head'))]
@@ -79,16 +79,21 @@ export const restore = id => everything(async (trees, snapshots, kv) => {
   kv.put(id, 'head')
 })
 
-/** Goes back to the last sound version after a failed start. `work` keeps the broken code, to be repaired. */
-export const stepBack = () => everything(async (trees, snapshots, kv) => {
+/**
+ * Goes back from `failed` to the version before it, or to an older one if that is not sound. `work` keeps the broken
+ * code, to be repaired. Nothing happens if something else is live by now, which `isLate` says.
+ */
+export const stepBack = failed => everything(async (trees, snapshots, kv) => {
   const all = await done(snapshots.getAll())
   const head = await done(kv.get('head'))
-  const from = all.findIndex(({ id }) => id === head)
-  const to = all.slice(0, Math.max(from, 0)).findLast(({ tree }) => sound(tree))
+  if (head !== failed) return { isLate: true }
+  const from = all.find(({ id }) => id === head)
+  const older = all.filter(({ id, tree }) => id < from?.id && sound(tree))
+  const to = older.find(({ id }) => id === from.before) ?? older.at(-1)
   if (!to) return null
   trees.put(to.tree, 'live')
   kv.put(to.id, 'head')
-  return { from: all[from].label, to: to.label }
+  return { from: from.label, to: to.label }
 })
 
 /** Deletes all of it, even if it cannot be opened any more. */

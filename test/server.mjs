@@ -57,7 +57,7 @@ async function answer(mock, request, response, url) {
   let body = ''
   for await (const part of request) body += part
   mock.requests.push(JSON.parse(body))
-  const turn = mock.think?.(mock.requests.at(-1).messages) ?? mock.script.shift() ?? { text: `<p>pong ${mock.requests.at(-1).messages.findLast(({ role }) => role === 'user').content}</p>` }
+  const turn = await mock.think?.(mock.requests.at(-1).messages) ?? mock.script.shift() ?? { text: `<p>pong ${mock.requests.at(-1).messages.findLast(({ role }) => role === 'user').content}</p>` }
   const send = data => response.write(`data: ${JSON.stringify(data)}\n\n`)
   response.writeHead(200, { 'content-type': 'text/event-stream' })
   const pause = () => new Promise(resolve => setTimeout(resolve, turn.slow ?? 0))

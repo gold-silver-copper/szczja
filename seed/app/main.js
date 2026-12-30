@@ -1,9 +1,9 @@
-import { run } from './agent.js'
+import { notLive, run } from './agent.js'
 import { dress } from './cloth.js'
 import { contextSize } from './compact.js'
 import { cutName } from './name.js'
 import { systemPrompt } from './prompt.js'
-import { js } from './tool.js'
+import { js, takeBack } from './tool.js'
 import { createView, element } from './view.js'
 
 const kernel = parent.szczja.connect(window)
@@ -123,9 +123,10 @@ async function go() {
     await recorded
     const { selected, effort } = await kernel.llm.models()
     if (!selected) throw new Error('This account has no usable models.')
+    const changed = await kernel.fs.changed()
     await navigator.locks.request(lockOf(mine), { signal }, async () => run({
       chat: mine, llm: kernel.llm, model: selected.id, effort, window: selected.context, signal,
-      system: systemPrompt(await kernel.fs.list(), await kernel.fs.changed()), tools: [js], context: { kernel, show }, save: () => save(mine),
+      system: systemPrompt(await kernel.fs.list(), changed), tools: [js], context: { kernel, show, told: new Set(changed) }, save: () => save(mine),
       on: {
         state,
         thinking: here(delta => follow(() => view.thinking(delta))),
@@ -145,9 +146,16 @@ async function go() {
 async function runMine(source) {
   const code = /^(return|const|let|for|if|throw)\b|;|\n/.test(source) ? source : `return (${source}\n)`
   const { text, after } = await js.run({ code }, { kernel, show, refuse: running && 'The agent is at work. Apply once it is done.' })
-  if (running) chat.queue.push(`! ${source}\n${text}`) // never between a step and its result
-  else await record(`! ${source}\n${text}`)
-  try { await after?.() } catch (error) { note(error.message, 'error') }
+  if (running) { // it may have begun meanwhile
+    chat.queue.push(`! ${source}\n${takeBack(text)}`) // never between a step and its result
+    if (after) note('Nothing was applied, because the agent is at work.', 'error')
+    return
+  }
+  await record(`! ${source}\n${text}`)
+  try { await after?.() } catch (error) {
+    chat.transcript.at(-1).text = takeBack(chat.transcript.at(-1).text)
+    await record(`[kernel] The new version did not go live: ${error.message}`)
+  }
 }
 
 async function submit(text) {
@@ -158,6 +166,7 @@ async function submit(text) {
   if (!kernel.llm.status().signedIn) { back(); return kernel.signIn() }
   chat.queue.push(text)
   if (!running) await go()
+  else if (chat.resume) await save(chat) // the next version of this page is on its way, and takes it over
 }
 
 /** Stops, and gives back the messages that were still waiting. */
@@ -200,10 +209,16 @@ addEventListener('account', showModels)
 await openChat()
 showModels()
 const notice = kernel.takeNotice()
+if (notice && chat.resume) { notLive(chat); await draw() }
 cutName($('name'))
 kernel.ready()
 
 if (real) {
   if (notice) chat.queue.push(`[kernel] ${notice}`)
-  if (chat.resume) kernel.shown.then(go)
+  kernel.shown.then(async () => {
+    if (!chat.resume) return
+    const { queue } = await kernel.kv.get('chat:' + chat.id)
+    chat.queue.push(...queue.slice(chat.queue.length - (notice ? 1 : 0))) // what you sent while this version was started
+    go()
+  })
 }

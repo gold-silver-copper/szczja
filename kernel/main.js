@@ -73,7 +73,8 @@ function api(frame) {
           const text = tree.get(name)
           if (text === undefined) throw new Error(`No such file: ${path}`)
           if (typeof before !== 'string' || typeof next !== 'string') throw new Error('fs.edit(path, old, new) needs two texts.')
-          const count = before ? text.split(before).length - 1 : 0
+          let count = 0
+          for (let at = before ? text.indexOf(before) : -1; at >= 0; at = text.indexOf(before, at + 1)) count++
           const near = !count && before.trim() && nearly(text, before)
           if (count !== 1) throw new Error(`That text occurs ${count} times in ${path}, not once. Nothing was changed.${near ? ` It differs only in its white space from this, which you can copy:\n${near}` : ''}`)
           tree.set(name, text.replace(before, () => next))
@@ -192,6 +193,7 @@ let boots = 0
 /** Starts what is live. A version that is new also has to do without an error for a moment. */
 async function boot(isNew = false) {
   const mine = ++boots // the user may pick a version while broken ones are still being tried
+  const head = await store.get('head')
   let reason = 'its files are gone'
   if (store.sound(await store.tree('live'))) {
     const frame = openFrame('live')
@@ -203,7 +205,8 @@ async function boot(isNew = false) {
     closeFrame(frame)
   }
   if (mine !== boots) return
-  const step = await store.stepBack()
+  const step = await store.stepBack(head)
+  if (step?.isLate) return boot() // another tab put something else live meanwhile
   if (!step) {
     say('The agent did not start. Open Versions to restore or reset it.')
     return versionsPanel(panelActions, reason)
@@ -246,7 +249,7 @@ const panelActions = {
       await store.replaceWork(await store.tree('live'))
       throw new Error(`It did not pass the test start: ${problem}`)
     }
-    await replace(() => store.publish(label, tree))
+    await replace(() => store.publish(label, tree, undefined, tree))
   },
   /** The last way out: like a first visit. */
   erase: () => replace(async () => {
@@ -262,7 +265,7 @@ async function followSite() {
   const [old, live, work] = await Promise.all(['seed', 'live', 'work'].map(store.tree))
   if (store.changes(old, live).length || store.changes(old, work).length) return
   const next = await latestSeed()
-  if (store.changes(old, next).length) await store.plant('Site update', next)
+  if (store.changes(old, next).length) await store.plant('Site update', next, work)
 }
 
 async function controlPage() {
@@ -308,8 +311,12 @@ async function start() {
     return versionsPanel(panelActions)
   }
   if (!await store.tree('live')) await store.plant('Original', await latestSeed())
-  if (localStorage.getItem(TESTING) && !(await navigator.locks.query()).held.some(({ name }) => name === TESTING)) {
-    localStorage.removeItem(TESTING)
+  const wasLeft = await navigator.locks.request(TESTING, { ifAvailable: true }, lock => {
+    const isMarked = lock && localStorage.getItem(TESTING)
+    if (lock) localStorage.removeItem(TESTING)
+    return isMarked
+  })
+  if (wasLeft) {
     notice = 'The last test start never finished: the changed code froze the page, or the page was closed. It did not go live, and is still in the work tree. Look for an endless loop before you apply it again, or call kernel.fs.revert().'
     toast('The last change never finished its test, so it did not go live.')
   }

@@ -11,10 +11,11 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
  * Runs what a step asks of its files one after the other, also if the code does not wait for it. `rest` resolves once
- * all of it is over, and rejects with what failed meanwhile and nobody caught.
+ * all of it is over, and rejects with what failed meanwhile and nobody caught. `close` gives up on the rest of it.
  */
 function inOrder() {
   let last = Promise.resolve()
+  let isClosed = false
   const missed = new Map()
   const failed = ({ promise, reason }) => { missed.set(promise, reason) }
   const caught = ({ promise }) => { missed.delete(promise) }
@@ -27,13 +28,13 @@ function inOrder() {
       return run.then(value => value) // a promise of its own, so that one nobody waits for is noticed
     },
     async rest() {
-      try {
-        for (let now; now !== last;) { await (now = last); await sleep(20) } // code that goes on may ask for more
-        for (const reason of missed.values()) throw reason
-      } finally {
-        removeEventListener('unhandledrejection', failed)
-        removeEventListener('rejectionhandled', caught)
-      }
+      for (let now; now !== last && !isClosed;) { await (now = last); await sleep(20) } // code that goes on may ask for more
+      for (const reason of missed.values()) throw reason
+    },
+    close() {
+      isClosed = true
+      removeEventListener('unhandledrejection', failed)
+      removeEventListener('rejectionhandled', caught)
     },
   }
 }
@@ -51,6 +52,13 @@ function print(value) {
   return json(value)
 }
 
+const LIVE = 'Passed the test and went live.'
+/** What a step said, once it is known that its version did not go live after all. */
+export const takeBack = text => text.replace(LIVE, 'Passed the test, but did not go live.')
+
+/** The name the kernel gives a file. */
+const nameOf = path => String(path).split('/').filter(part => part && part !== '.').join('/')
+
 export const js = {
   name: 'js',
   description: `Run JavaScript in your page: the body of an async function. You get what it returns and logs. In scope, all async:
@@ -65,24 +73,29 @@ Return only what you need: files can be long. Look first, then change and apply 
     properties: { note: { type: 'string', description: 'What this step does, in a few words' }, code: { type: 'string' } },
   },
   /**
-   * `refuse` is why nothing may be applied now, if so. `most` is how many characters to return. A result says whether it `touched` the draft, and which
-   * `files` go live.
+   * `refuse` is why nothing may be applied now, if so. `told` has the names of the changed files that the model knows
+   * of, and `touch` hears of each one it changes. `most` is how many characters to return. `files` are what `after`
+   * puts live.
    */
-  async run({ code }, { kernel, show, signal, refuse, most = LIMIT }) {
+  async run({ code }, { kernel, show, signal, refuse, told, touch, most = LIMIT }) {
     if (typeof code !== 'string' || !code.trim()) return { text: 'There was no code, so nothing ran. Send { "note": "what this does", "code": "the JavaScript" }.', error: true }
     const lines = []
+    const problems = []
     let after // what puts the applied draft in place of this page, once the step is over
-    let applied = ''
-    let files
-    let touched = false
+    let files = []
     let did = [] // what it changed, to be told
-    const { wrap, rest } = inOrder()
+    let isOver = false
+    const { wrap, rest, close } = inOrder()
     const changing = (work, say) => wrap(async (...given) => {
       signal?.throwIfAborted() // code cannot be stopped, but what it still does to the files can
       const value = await work(...given)
-      touched = true
-      did = say ? [...did, say(value, ...given)] : []
       after = undefined // what was tested is not what is there now
+      if (!say) did = []
+      else {
+        did.push(say(value, ...given))
+        told?.add(nameOf(given[0]))
+        await touch?.(nameOf(given[0]))
+      }
       return value
     })
     const { list, read, changed, write, edit, remove, revert } = kernel.fs
@@ -93,28 +106,46 @@ Return only what you need: files can be long. Look first, then change and apply 
       remove: changing(remove, (_, path) => `${path} (removed)`),
     }
     const apply = wrap(async note => {
+      if (isOver) throw new Error('This step is over, so nothing was applied.')
       if (refuse) throw new Error(`${refuse} Nothing was applied.`)
       const names = await changed()
       if (!names.length) throw new Error('Nothing has changed, so there is nothing to apply.')
+      const strange = told ? names.filter(name => !told.has(name)) : []
+      for (const name of strange) told.add(name)
+      if (strange.length) throw new Error(`Nothing was applied. The draft also has changes that you did not make: ${strange.join(', ')}. They came while you worked, perhaps from another chat. Look at them. Apply again if they may go live too, or else ask the user.`)
       const problem = await kernel.check()
       if (problem) throw new Error(`Rejected. The running version is untouched. The test said:\n${problem}`)
       after = () => kernel.commit(note)
       files = names
-      applied = `Passed the test and went live. Changed: ${names.join(', ')}`
     })
     const log = (...parts) => lines.push(parts.map(print).join(' '))
     const quiet = { ...console, log, info: log, warn: log, error: log, debug: log }
-    let error = false
-    const fail = problem => { signal?.throwIfAborted(); error = true; after = undefined; lines.push(print(problem)) }
+    const work = async () => {
+      try {
+        const value = await new AsyncFunction('fs', 'apply', 'show', 'kernel', 'console', unfenced(code))(fs, apply, show, kernel, quiet)
+        if (value !== undefined) lines.push(print(value))
+      } catch (problem) { problems.push(print(problem)) }
+      await rest()
+    }
+    let timer
     try {
-      const value = await new Promise((resolve, reject) => {
-        setTimeout(reject, MOST_MS, new Error(`Still running after ${MOST_MS / 1000} seconds`))
+      await Promise.race([work(), new Promise((_, reject) => {
+        timer = setTimeout(reject, MOST_MS, new Error(`Still running after ${MOST_MS / 1000} seconds`))
         signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
-        new AsyncFunction('fs', 'apply', 'show', 'kernel', 'console', unfenced(code))(fs, apply, show, kernel, quiet).then(resolve, reject)
-      })
-      if (value !== undefined) lines.push(print(value))
-    } catch (problem) { fail(problem) } finally { await rest().catch(fail) }
-    const ends = [clip(lines.join('\n'), Math.min(most, LIMIT)), after ? applied : touched && (await changed()).length ? `${did.length ? `Changed: ${did.join(', ')}. This` : 'What you changed'} is in your draft. The user sees nothing of it until you call await apply(note).` : '']
-    return { text: ends.filter(Boolean).join('\n') || 'Done. Nothing was returned.', error, after, touched, files: after && files }
+      })])
+    } catch (problem) { problems.push(print(problem)) } finally { isOver = true; clearTimeout(timer); close() }
+    signal?.throwIfAborted()
+    const error = problems.length > 0
+    if (error) after = undefined // also if the apply came first
+    const isDraft = !after && did.length > 0 && (await changed()).length > 0
+    return {
+      text: [
+        clip(lines.join('\n'), Math.min(most, LIMIT)),
+        clip(problems.join('\n'), Math.min(most, LIMIT)),
+        after && `${LIVE} Changed: ${files.join(', ')}`,
+        isDraft && `Changed: ${did.join(', ')}. This is in your draft. The user sees nothing of it until ${error ? 'you have mended what failed and call' : 'you call'} await apply(note).`,
+      ].filter(Boolean).join('\n') || 'Done. Nothing was returned.',
+      error, after, files: after && files,
+    }
   },
 }

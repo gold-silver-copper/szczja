@@ -180,3 +180,98 @@ test('the model is told what the kernel refused', async () => {
   const seen = await wish([step("await fs.read('app/none.js')"), step("console.log(await fs.read('app/none.js').catch(error => error))"), { text: '<p>Hm.</p>' }], () => undefined)
   for (const text of seen.results.slice(-2)) assert.match(text, /No such file: app\/none\.js/)
 })
+
+// --- what a second review found
+
+test('an apply that nobody waits for does not publish a step that fails', async () => {
+  const seen = await wish([step(`${EDIT.replace('await ', '')}\napply('Red')\nthrow new Error('unfinished')`), { text: '<p>Hm.</p>' }], () => undefined)
+  assert.ok(!seen.isRed && !isApplied(seen))
+  assert.ok(seen.results.some(text => /unfinished[^]*until you have mended what failed/.test(text)))
+  assert.ok(seen.results.some(text => /Your last step failed, so your change may be incomplete/.test(text)))
+  assert.deepEqual(await draftOf(), ['app/style.css'])
+})
+test('what another chat changes meanwhile is not published unseen', async () => {
+  let at = 0
+  let refused
+  const [, other] = await openTwo()
+  await connectTo(server.origin, page)
+  server.mock.think = async messages => {
+    if (at === 1) await other.evaluate(kernel => kernel.fs.write('app/theirs.js', '// theirs'))
+    if (at === 2) refused = told(messages)
+    return [step(EDIT), step("await apply('Red')"), step("await apply('Both')")][at++] ?? { text: '<p>Done.</p>' }
+  }
+  await agentIn(page).locator('#input').fill('Make it red')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await atRest(page, server.mock, 'Make it red - szczja')
+  assert.match(refused, /Nothing was applied\. The draft also has changes that you did not make: app\/theirs\.js/)
+  assert.deepEqual(await draftOf(), [])
+})
+test('a broken version goes back to the one it replaced, not to the newest of the others', async () => {
+  await page.goto(`${server.origin}/szczja/`)
+  await agentIn(page).locator('#input').waitFor()
+  const put = async (path, from, to, label) => {
+    const kernel = await kernelOf(page)
+    await kernel.evaluate(async (kernel, [path, from, to, label]) => { await kernel.fs.edit(path, from, to); const problem = await kernel.check(); if (problem) throw new Error(problem); await kernel.commit(label) }, [path, from, to, label])
+  }
+  await put('app/style.css', '--red: #e08a6a', '--red: #aaaaaa', 'A')
+  await put('app/style.css', '--red: #aaaaaa', '--red: #cccccc', 'C')
+  await page.locator('#history').click()
+  await page.locator('dialog li', { hasText: /^A/ }).getByRole('button').first().click()
+  await page.waitForFunction(() => document.querySelector('#stage iframe:not(.waiting)')?.contentWindow.getComputedStyle(document.querySelector('#stage iframe:not(.waiting)').contentDocument.documentElement).getPropertyValue('--red').trim() === '#aaaaaa')
+  await put('app/main.js', '\nkernel.ready()\n', '\nkernel.ready()\nif (real) throw new Error("broken once seen")\n', 'D')
+  await page.getByText('Went back to “A”').waitFor()
+})
+test('a step that never stops asking is given up on when it is stopped', async () => {
+  server.mock.think = () => step('setInterval(() => fs.changed(), 5)')
+  await page.goto(`${server.origin}/szczja/`)
+  await agentIn(page).locator('#input').waitFor()
+  await connectTo(server.origin, page)
+  await agentIn(page).locator('#input').fill('Go on for ever')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await agentIn(page).locator('.step[data-state=running]').waitFor()
+  await agentIn(page).getByRole('button', { name: 'Stop' }).click()
+  await agentIn(page).locator('#stop').waitFor({ state: 'hidden' })
+})
+test('what was changed before a stop is remembered as a draft', async () => {
+  let at = 0
+  server.mock.think = () => [step(`${EDIT}\nawait new Promise(() => {})`), { text: '<p>All done.</p>' }, { text: '<p>It is not live.</p>' }][at++]
+  await page.goto(`${server.origin}/szczja/`)
+  await agentIn(page).locator('#input').waitFor()
+  await connectTo(server.origin, page)
+  await agentIn(page).locator('#input').fill('Make it red')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  const kernel = await kernelOf(page)
+  await page.waitForFunction(async kernel => (await kernel.fs.changed()).length, kernel)
+  await page.reload()
+  await agentIn(page).locator('#input').fill('And?')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await atRest(page, server.mock, 'Make it red - szczja')
+  assert.match(server.mock.requests.at(-1).messages.at(-1).content, /only in your draft \(app\/style\.css\)/)
+})
+test('a version that is taken back is not said to be live', async () => {
+  const seen = await wish([step("await fs.edit('app/main.js', '\\nkernel.ready()\\n', '\\nkernel.ready()\\nif (real) throw new Error(\"broken once seen\")\\n')\nawait apply('Sneaky')"), { text: '<p>I see.</p>' }], () => undefined)
+  assert.ok(!isApplied(seen) && seen.results.some(text => /Passed the test, but did not go live/.test(text)), seen.results.slice(1).join('\n---\n'))
+})
+test('a message that is sent while the new version starts is not lost', async () => {
+  let at = 0
+  server.mock.think = () => [step("await fs.edit('app/main.js', '\\nkernel.ready()\\n', '\\nawait new Promise(resolve => setTimeout(resolve, 2000))\\nkernel.ready()\\n')\nawait apply('Slow')")][at++] ?? { text: '<p>Done.</p>' }
+  await page.goto(`${server.origin}/szczja/`)
+  await agentIn(page).locator('#input').waitFor()
+  await connectTo(server.origin, page)
+  await agentIn(page).locator('#input').fill('Be slow')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await page.locator('#stage iframe.waiting[title=Agent]').waitFor({ state: 'attached' })
+  await agentIn(page).locator('#input').fill('one more thing')
+  await agentIn(page).getByRole('button', { name: 'Send' }).click()
+  await atRest(page, server.mock, 'Be slow - szczja')
+  assert.ok(server.mock.requests.at(-1).messages.some(({ content }) => content === 'one more thing'))
+})
+test('an edit whose text overlaps itself is not exact, and a long log does not hide an error', async () => {
+  const seen = await wish([
+    step("await fs.write('app/x.js', 'aaa')\nawait fs.edit('app/x.js', 'aa', 'b')"),
+    step("console.log('x'.repeat(40000))\nthrow new Error('the reason')"),
+    { text: '<p>Hm.</p>' },
+  ], () => undefined)
+  assert.ok(seen.results.some(text => /occurs 2 times/.test(text)))
+  assert.ok(seen.results.some(text => /more characters[^]*the reason/.test(text) && text.length < 33000))
+})
