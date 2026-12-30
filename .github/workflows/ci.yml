@@ -31,6 +31,9 @@ jobs:
       - run: sh .github/stamp.sh ${GITHUB_SHA}
       - run: node --test test/browser.test.mjs
         env: { BROWSER: '${{ matrix.browser }}' }
+      - if: always()
+        run: node --test test/landing.test.mjs
+        env: { BROWSER: '${{ matrix.browser }}' }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'shots-${{ matrix.browser }}', path: shots }
