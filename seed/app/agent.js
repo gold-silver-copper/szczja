@@ -1,4 +1,4 @@
-import { stream } from './ai.js'
+import { CUT_OFF, stream } from './ai.js'
 import { compact, isFull, measure, statedLimit, TOO_LONG, visible, WINDOW } from './compact.js'
 
 /** Gives every tool call a result, so an interrupted chat can go on. */
@@ -28,6 +28,9 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
     return done
   }
   let refused = false // the last request was too long
+  let draft = false // a step changed the draft, and nothing was applied since
+  let reminded = false
+  let wasCutOff = false
 
   for (let turn = 0; turn < maxTurns; turn++) {
     while (chat.queue.length) await add({ role: 'user', text: chat.queue.shift() })
@@ -55,6 +58,11 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
         if (await shrink()) continue
       }
       if (partial) await add({ role: 'assistant', text: partial, calls: [], stopped: true })
+      if (error.code === CUT_OFF && !wasCutOff) {
+        wasCutOff = true
+        await add({ role: 'user', text: '[kernel] Your reply was too long and was cut off. None of its steps ran. Go on in smaller ones.' })
+        continue
+      }
       throw error
     }
     refused = false
@@ -62,10 +70,14 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
     await add(message)
     if (!message.calls.length) {
       if (chat.queue.length) continue
-      return
+      if (!draft || reminded) return
+      reminded = true
+      await add({ role: 'user', text: '[kernel] You changed your draft and did not apply it, so the user still sees the old page. Call await apply(note) now, or await fs.revert() if you do not want the change.' })
+      continue
     }
 
     let after = null
+    let hasFailed = false
     for (const call of message.calls) {
       const entry = { role: 'tool', id: call.id, name: call.name }
       if (after) entry.text = 'Skipped: the page is being replaced by the new version. Call this again.'
@@ -74,11 +86,12 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
         on.running?.(call.id)
         on.state?.('working', call.name)
         const started = performance.now()
-        const result = await runTool(tools, call, { ...context, signal })
+        const result = await runTool(tools, call, { ...context, signal, hasFailed })
         entry.text = result.text
         entry.ms = Math.round(performance.now() - started)
-        if (result.error) entry.error = true
+        if (result.error) entry.error = hasFailed = true
         after = result.after ?? null
+        draft = result.draft ?? draft
       }
       await add(entry)
     }
@@ -92,7 +105,7 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
       }
     }
   }
-  throw new Error(`Stopped after ${maxTurns} steps. Send a message to continue.`)
+  throw new Error(`Stopped after ${maxTurns} steps. ${draft ? 'What it changed is only in its draft and not on this page. ' : ''}Send a message to continue.`)
 }
 
 async function runTool(tools, { name, args }, context) {
@@ -100,5 +113,6 @@ async function runTool(tools, { name, args }, context) {
   if (!tool) return { text: `There is no tool called ${name}`, error: true }
   let given
   try { given = JSON.parse(args || '{}') } catch { return { text: 'The arguments were not whole JSON. Send the call again.', error: true } }
+  if (!given || typeof given !== 'object') return { text: 'The arguments were no object. Send the call again.', error: true }
   return tool.run(given, context)
 }

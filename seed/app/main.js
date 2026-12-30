@@ -125,7 +125,7 @@ async function go() {
     if (!selected) throw new Error('This account has no usable models.')
     await navigator.locks.request(lockOf(mine), { signal }, async () => run({
       chat: mine, llm: kernel.llm, model: selected.id, effort, window: selected.context, signal,
-      system: systemPrompt(await kernel.fs.list()), tools: [js], context: { kernel, show }, save: () => save(mine),
+      system: systemPrompt(await kernel.fs.list(), await kernel.fs.changed()), tools: [js], context: { kernel, show }, save: () => save(mine),
       on: {
         state,
         thinking: here(delta => follow(() => view.thinking(delta))),
@@ -144,9 +144,10 @@ async function go() {
 /** "! code" runs JavaScript yourself. The model sees it with your next message. */
 async function runMine(source) {
   const code = /^(return|const|let|for|if|throw)\b|;|\n/.test(source) ? source : `return (${source}\n)`
-  const { text } = await js.run({ code }, { kernel, show })
+  const { text, after } = await js.run({ code }, { kernel, show })
   if (running) chat.queue.push(`! ${source}\n${text}`) // never between a step and its result
   else await record(`! ${source}\n${text}`)
+  await after?.()
 }
 
 async function submit(text) {

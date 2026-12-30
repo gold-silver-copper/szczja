@@ -57,8 +57,8 @@ async function answer(mock, request, response, url) {
   if (turn.slow && turn.text) { send({ choices: [{ delta: { content: turn.text.slice(0, 40) } }] }); await pause(); turn.text = turn.text.slice(40) }
   if (turn.text) send({ choices: [{ delta: { content: turn.text } }] })
   for (const [index, [name, args]] of (turn.calls ?? []).entries()) {
-    send({ choices: [{ delta: { tool_calls: [{ index, id: `call-${mock.requests.length}-${index}`, function: { name, arguments: JSON.stringify(args) } }] } }] })
+    send({ choices: [{ delta: { tool_calls: [{ index, id: `call-${mock.requests.length}-${index}`, function: { name, arguments: typeof args === 'string' ? args : JSON.stringify(args) } }] } }] })
   }
-  send({ choices: [{ delta: {}, finish_reason: turn.calls ? 'tool_calls' : 'stop' }] })
+  send({ choices: [{ delta: {}, finish_reason: turn.finish ?? (turn.calls ? 'tool_calls' : 'stop') }] })
   response.end('data: [DONE]\n\n')
 }

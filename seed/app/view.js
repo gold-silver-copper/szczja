@@ -44,7 +44,8 @@ export function createView(log) {
   }
 
   function draw(entry) {
-    if (entry.role === 'user') {
+    if (entry.role === 'user' && entry.text.startsWith('[kernel] ')) add(element('p', { className: 'note', textContent: entry.text.slice(9) }))
+    else if (entry.role === 'user') {
       turn = live = thought = null
       const [first, ...rest] = entry.text.split('\n')
       const ran = first.startsWith('! ')
