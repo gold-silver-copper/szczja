@@ -1,5 +1,6 @@
 // BROWSER=chromium|firefox|webkit node test/browser.mjs   It needs Playwright; CI installs it.
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -79,8 +80,9 @@ try {
     tall.dispatchEvent(new Event('load'))
     const follows = gap() < 80
     await new Promise(resolve => setTimeout(resolve, 100))
+    const told = new Promise(resolve => main.addEventListener('scroll', () => { if (main.scrollTop === 100) resolve() }))
     main.scrollTop = 100
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await told // a busy browser takes its time
     tall.dispatchEvent(new Event('load'))
     const stays = main.scrollTop === 100
     main.scrollTop = main.scrollHeight
@@ -227,6 +229,7 @@ try {
     await wait(1000)
     must(await page.evaluate(() => !sessionStorage.getItem('openai-key') && !localStorage.getItem('openai-key')), 'It kept a key after the user had changed their mind')
     await page.locator('#account').click()
+    must(await page.locator('#secret').evaluate(input => input.type === 'text' && getComputedStyle(input).webkitTextSecurity === 'disc'), 'The key can be read over a shoulder, or is taken for a password')
     await page.locator('#secret').fill('sk-wrong')
     await page.getByRole('button', { name: 'Use it' }).click()
     await page.getByText('OpenAI does not know that key.').waitFor()
@@ -234,7 +237,7 @@ try {
     await mkdir('shots', { recursive: true })
     await page.screenshot({ path: `shots/${name}-key.png` })
     await page.getByRole('button', { name: 'Use it' }).click()
-    await page.getByRole('button', { name: 'Your key', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Account', exact: true }).waitFor()
     await box.fill('Who is there?')
     await box.press('Enter')
     await live.getByText('Hello from the real one').waitFor()
@@ -254,9 +257,62 @@ try {
     await page.locator('#secret').fill(secret)
     await page.locator('#remember').check()
     await page.getByRole('button', { name: 'Use it' }).click()
-    await page.getByRole('button', { name: 'Your key', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Account', exact: true }).waitFor()
     must(JSON.stringify(await where()) === JSON.stringify([null, secret]), 'The key is not remembered')
     await live.getByText('Hello from the real one').waitFor()
+
+    // The same place for a sign-in with OpenRouter, which is made up too and checks what it is sent.
+    await page.locator('#account').click()
+    await page.getByRole('button', { name: 'Forget my key' }).click()
+    await page.getByText('(simulated: no model is used)').waitFor()
+    const router = { sent: [], challenge: null, used: 3 }
+    await context.route('https://openrouter.ai/**', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      router.sent.push(url.pathname)
+      if (url.pathname === '/auth') {
+        router.challenge = url.searchParams.get('code_challenge')
+        const home = `${url.searchParams.get('callback_url')}?code=the-code&state=${encodeURIComponent(router.strange ?? url.searchParams.get('state'))}`
+        return route.fulfill({ contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(home)})</script>` })
+      }
+      if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: open })
+      if (url.pathname === '/api/v1/auth/keys') {
+        const { code, code_verifier: verifier } = request.postDataJSON()
+        const right = code === 'the-code' && createHash('sha256').update(verifier).digest('base64url') === router.challenge
+        return route.fulfill({ status: right ? 200 : 403, headers: open, json: right ? { key: 'sk-or-made-up' } : { error: {} } })
+      }
+      if (url.pathname === '/api/v1/models') return route.fulfill({ headers: open, json: { data: [] } })
+      if ((await request.allHeaders()).authorization !== 'Bearer sk-or-made-up') return route.fulfill({ status: 401, headers: open, json: {} })
+      if (url.pathname === '/api/v1/key') return route.fulfill({ headers: open, json: { data: { free_model_daily_requests: { used: router.used, limit: 50, remaining: 50 - router.used } } } })
+      router.used++
+      return route.fulfill({ headers: { ...open, 'content-type': 'text/event-stream' }, body: 'data: {"choices":[{"delta":{"content":"Hello for free"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' })
+    })
+    const signIn = async () => { await page.locator('#account').click(); await page.getByRole('button', { name: 'Sign in with OpenRouter' }).click() }
+    router.strange = 'not what was sent'
+    await signIn()
+    await page.waitForFunction(() => !location.search && document.querySelector('#account')?.textContent === 'Sign in' && !document.querySelector('#talk').disabled)
+    must(!router.sent.includes('/api/v1/auth/keys'), 'It took a code from a sign-in that it had not begun')
+    router.strange = undefined
+    await signIn()
+    await page.getByText('47 of 50 requests left today').waitFor()
+    must(page.url() === 'https://szczja.mogy.la/app/index.html', `The code stays in the address: ${page.url()}`)
+    must(!await page.locator('#talk').isVisible(), 'It offers a call that it cannot make')
+    await live.locator('textarea').waitFor()
+    must(!await live.getByText('Hello from the real one').count(), 'A free model is given what was said to another')
+    await page.locator('#account').click()
+    await page.screenshot({ path: `shots/${name}-openrouter.png` })
+    await page.getByRole('button', { name: 'Not now' }).click()
+    await box.fill('Anyone there?')
+    await box.press('Enter')
+    await live.getByText('Hello for free').waitFor()
+    await page.getByText('46 of 50 requests left today').waitFor()
+    await page.reload()
+    await page.getByText('46 of 50 requests left today').waitFor()
+    await page.locator('#account').click()
+    await page.getByRole('button', { name: 'Sign out of OpenRouter' }).click()
+    await page.getByText('(simulated: no model is used)').waitFor()
+    must(await page.evaluate(() => !localStorage.getItem('openrouter-key') && !sessionStorage.getItem('openrouter-key') && !sessionStorage.getItem('openrouter-pending')), 'Something of the sign-in was left')
+    done('one signs in with OpenRouter, talks for free, sees what is left and signs out')
 
     // Another site that shows the page in a frame gets one that takes and uses no key.
     await context.route('https://elsewhere.example/**', route => route.fulfill({ contentType: 'text/html', body: '<iframe src="https://szczja.mogy.la/app/index.html" width="900" height="600"></iframe>' }))

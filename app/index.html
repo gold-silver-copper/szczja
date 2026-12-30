@@ -2,12 +2,13 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' wss://api.openai.com; frame-src 'self' http://localhost:*; worker-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width">
 <title>szczja</title>
 <link rel="stylesheet" href="host.css">
 <nav>
   <strong>szczja</strong> <span id="mode"></span>
-  <button id="account" hidden>Use your key</button>
+  <button id="account" hidden>Sign in</button>
   <button id="talk" disabled>Talk</button>
   <span id="call" hidden><button id="speak">Speak</button> <button id="hang">Hang up</button></span>
   <button id="versions" disabled>Versions</button>
@@ -16,15 +17,20 @@
 <div id="stage"></div>
 <dialog id="ask"><p></p><form method="dialog"><button value="no" autofocus></button> <button value="yes"></button></form></dialog>
 <dialog id="key">
-  <h2>Use your OpenAI key</h2>
-  <p>With a key of yours the agents use real models, and OpenAI bills you for it. Calls and pictures cost the most, so set a limit there.</p>
-  <p>The key is kept by this browser and sent to OpenAI alone. The agents, and the interface they can change, never get it.</p>
+  <h2>Use real models</h2>
+  <p>Sign in with OpenRouter to talk for free. It allows some requests a day, and one message can take several. Free models may keep what you write or learn from it, so tell them nothing private. What you say to them is a conversation of its own, and they see nothing of the others.</p>
+  <p><button id="signin" type="button">Sign in with OpenRouter</button> <button id="signout" type="button" hidden>Sign out of OpenRouter</button></p>
+  <p><label><input id="stay" type="checkbox" checked> Stay signed in with this browser.</label></p>
+  <p id="ending" class="small" hidden>To sign out forgets the key here and keeps the conversation. To end the key for good, delete "szczja" at openrouter.ai/settings/keys.</p>
   <form>
-    <p><input id="secret" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" aria-label="OpenAI key" required></p>
+    <h2>Pictures and calls</h2>
+    <p>They need an OpenAI key of yours, and OpenAI bills you for them. Set a limit there. Without OpenRouter it is used for talking too.</p>
+    <p><input id="secret" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-…" aria-label="OpenAI key" required></p>
     <p><label><input id="remember" type="checkbox"> Remember it in this browser. Otherwise it is gone once this tab is closed.</label></p>
     <p role="alert"></p>
     <button type="button" value="close">Not now</button> <button type="button" value="forget" hidden>Forget my key</button> <button>Use it</button>
   </form>
+  <p class="small">This browser keeps both and sends each only to whom it is for. The agents, and the interface they can change, never get them.</p>
 </dialog>
 <dialog id="history"><h2>Versions</h2><ol></ol><form method="dialog"><button>Close</button></form></dialog>
 <script type="module" src="host.js"></script>

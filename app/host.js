@@ -19,8 +19,17 @@ const isCompanion = location.hostname === '127.0.0.1'
  * user give a key, and not while another site shows this page in a frame, where a click could be led astray.
  */
 const isOurs = ['https://szczja.mogy.la'].includes(location.origin) && window.top === window
-const KEY = 'openai-key'
-const key = isOurs ? sessionStorage.getItem(KEY) ?? localStorage.getItem(KEY) : null
+const [KEY, ROUTER, PENDING] = ['openai-key', 'openrouter-key', 'openrouter-pending']
+const kept = name => isOurs ? sessionStorage.getItem(name) ?? localStorage.getItem(name) : null
+/** Keeps a key for this tab, or with `stay` for this browser. Without a value it is forgotten. */
+function put(name, value, stay) {
+  for (const storage of [sessionStorage, localStorage]) storage.removeItem(name)
+  if (value) (stay ? localStorage : sessionStorage).setItem(name, value)
+}
+const key = kept(KEY)
+let router = kept(ROUTER)
+/** What OpenRouter said when it sent the user back. It leaves the address at once. */
+const back = Object.fromEntries(new URLSearchParams(isOurs ? location.search : ''))
 const frame = new URL('frame.html', import.meta.url)
 if (isCompanion) frame.hostname = 'localhost'
 const say = text => { $('said').textContent = text }
@@ -29,7 +38,7 @@ const say = text => { $('said').textContent = text }
 // companion there is nothing to use it with, so the application is simulated.
 const token = isCompanion ? new URLSearchParams(location.hash.slice(1)).get('token') ?? sessionStorage.getItem('token') : null
 if (token) sessionStorage.setItem('token', token)
-history.replaceState(null, '', location.pathname + location.search)
+history.replaceState(null, '', location.pathname + (isOurs ? '' : location.search))
 
 /** Asks in this page, where no version of the interface can draw or click. One question at a time. */
 const inTurn = oneByOne()
@@ -59,18 +68,26 @@ const agents = connect(worker, {
   write: ({ name, content }) => supervisor.write(name, content),
   apply: note => supervisor.apply(note),
   hungup: why => hungup(why),
+  left: ({ remaining, limit }) => { $('mode').textContent = `(free models: ${remaining} of ${limit} requests left today)` },
 })
 
 async function start() {
+  let notice
+  if (isOurs) {
+    await comeBack().catch(error => { notice = error.message })
+    account()
+  }
   const files = ['main.js', 'draw.js', 'field.js', 'style.css']
   const seed = Object.fromEntries(await Promise.all(files.map(async name => [name, await (await fetch(`seed/${name}`)).text()])))
   // Made-up answers never join a real conversation. At an address that is not ours nothing is kept at all: whatever
   // else is there could read it.
-  const isReal = Boolean(token ?? key)
-  const database = isReal ? 'szczja' : isCompanion || isOurs ? 'szczja-simulated' : null
-  $('mode').textContent = isReal ? '' : `(simulated: no model is used${database ? '' : ', and nothing is kept'})`
+  const isReal = Boolean(token ?? key ?? router)
+  $('talk').hidden = isReal && !token && !key // a call needs OpenAI
+  // Free models may keep what they read, so they get a conversation of their own and none of the other.
+  const database = router ? 'szczja-free' : isReal ? 'szczja' : isCompanion || isOurs ? 'szczja-simulated' : null
+  $('mode').textContent = isReal ? router ? '(free models)' : '' : `(simulated: no model is used${database ? '' : ', and nothing is kept'})`
 
-  const { recalled } = await agents.call('start', { token, key, database })
+  const { recalled } = await agents.call('start', { token, key, router, database })
   setInterval(() => agents.tell('beat'), 1000)
   const disorder = database ? openMark(`open:${database}`) : { found: false, settled() {} }
 
@@ -88,7 +105,7 @@ async function start() {
     },
   })
   disorder.settled()
-  say([supervisor.notice, recalled.length && `Not sent before the restart: ${recalled.join(' / ')}`].filter(Boolean).join(' '))
+  say([notice, supervisor.notice, recalled.length && `Not sent before the restart: ${recalled.join(' / ')}`].filter(Boolean).join(' '))
 
   $('talk').onclick = () => { $('talk').disabled = true; talk().catch(error => say(error.message)).finally(() => { $('talk').disabled = false }) }
   $('speak').onclick = () => agents.tell('speak')
@@ -113,34 +130,55 @@ function openMark(name) {
   return { found, settled() { settled = true; mark(!document.hidden) } }
 }
 
-/** Asks for a key in this page, which no version of the interface can draw or read, tries it and starts again with it. */
+/** Where the user signs in or gives a key: in this page, which no version of the interface can draw or read. */
 function account() {
   const dialog = $('key')
   const [form, problem] = [dialog.querySelector('form'), dialog.querySelector('[role=alert]')]
-  const keep = (value, remember) => {
-    for (const storage of [sessionStorage, localStorage]) storage.removeItem(KEY)
-    if (value) (remember ? localStorage : sessionStorage).setItem(KEY, value)
-    location.reload()
-  }
-  $('account').textContent = key ? 'Your key' : 'Use your key'
+  let attempt = 0
+  const keep = (name, value, remember) => { attempt++; put(name, value, remember); location.reload() } // nothing that is being tried comes after it
+  $('account').textContent = key || router ? 'Account' : 'Sign in'
   $('account').hidden = false
   $('account').onclick = () => { problem.textContent = ''; dialog.showModal() }
-  let attempt = 0
+  $('signin').hidden = Boolean(router)
+  $('signout').hidden = !router
+  $('stay').closest('p').hidden = Boolean(router)
+  $('ending').hidden = !router
+  $('signin').onclick = () => { attempt++; return signIn($('stay').checked).catch(error => { problem.textContent = error.message }) }
+  $('signout').onclick = () => keep(ROUTER, null)
   dialog.onclose = () => { attempt++; $('secret').value = '' } // and what is being tried is not kept
   form.querySelector('[value=close]').onclick = () => dialog.close()
   form.querySelector('[value=forget]').hidden = !key
-  form.querySelector('[value=forget]').onclick = () => { attempt++; keep(null) }
+  form.querySelector('[value=forget]').onclick = () => keep(KEY, null)
   form.onsubmit = async event => {
     event.preventDefault()
     const [value, remember, mine] = [$('secret').value.trim(), $('remember').checked, ++attempt]
     problem.textContent = ''
     try {
       await agents.call('check', { key: value })
-      if (mine === attempt && dialog.open) keep(value, remember) // it is told late that it was closed
+      if (mine === attempt && dialog.open) keep(KEY, value, remember) // it is told late that it was closed
     } catch (error) { if (mine === attempt) problem.textContent = error.message }
   }
 }
-if (isOurs) account()
+
+const url64 = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+const random = () => url64(crypto.getRandomValues(new Uint8Array(32)))
+
+/** Leaves for OpenRouter. It sends the user back with a code that is of use only with what is kept here. */
+async function signIn(stay) {
+  const [verifier, state] = [random(), random()]
+  const challenge = url64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))))
+  sessionStorage.setItem(PENDING, JSON.stringify({ verifier, state, stay }))
+  location.href = `https://openrouter.ai/auth?${new URLSearchParams({ callback_url: location.origin + location.pathname, code_challenge: challenge, code_challenge_method: 'S256', state, key_label: 'szczja' })}`
+}
+
+/** Completes a sign-in if this is the way back from one that began in this tab. */
+async function comeBack() {
+  const pending = JSON.parse(sessionStorage.getItem(PENDING) ?? 'null')
+  sessionStorage.removeItem(PENDING)
+  if (!pending || !back.code || back.state !== pending.state) return
+  router = await agents.call('exchange', { code: back.code, verifier: pending.verifier })
+  put(ROUTER, router, pending.stay)
+}
 
 async function talk() {
   const over = new Promise(resolve => { hungup = resolve })
