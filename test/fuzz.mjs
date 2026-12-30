@@ -194,7 +194,9 @@ const report = { browser: name, seed, trials, rejected: 0, live: 0, froze: 0, ma
 
 async function run(world, what, changes) {
   const outcome = await world.apply(changes)
-  if (outcome.error) throw outcome.error // it was not damaged, so there is nothing to learn
+  // A version may take the page away while it is still being watched. Any other error: it was not damaged, so there is nothing to learn.
+  const isCut = /context was destroyed|navigat/i.test(outcome.error?.message)
+  if (outcome.error && !isCut) throw outcome.error
   if (outcome === HUNG) report.froze++
   else if (outcome.problem) report.rejected++
   else report.live++

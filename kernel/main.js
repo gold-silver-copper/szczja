@@ -225,6 +225,7 @@ const check = (tree, example) => navigator.locks.request(TESTING, async () => {
   } finally { closeFrame(frame); localStorage.removeItem(TESTING) }
 })
 
+const UNDONE = 'szczja.undone' // the notice, for the page after this one
 let boots = 0
 
 /** Starts what is live. A version that is new also has to do without an error for a moment. */
@@ -240,8 +241,9 @@ async function boot(isNew = false) {
     const started = await starts(frame, 3000)
     if (started && isNew) await sleep(SETTLE_MS)
     if (mine !== boots) return closeFrame(frame)
-    if (started && !(isNew && frame.errors.length)) return show(frame)
-    reason = frame.errors.join('\n') || `it did not start within ${START_MS / 1000} seconds`
+    const isGone = !frame.el.isConnected || !frame.el.contentDocument?.body
+    if (started && !isGone && !(isNew && frame.errors.length)) return show(frame)
+    reason = frame.errors.join('\n') || (isGone && started ? 'it removed itself, or the page around it' : '') || `it did not start within ${START_MS / 1000} seconds`
     closeFrame(frame)
   }
   if (mine !== boots) return
@@ -256,6 +258,10 @@ async function boot(isNew = false) {
     return versionsPanel(panelActions, reason)
   }
   notice = `The version "${step.from}" failed to start and was rolled back to "${step.to}". The reason: ${reason}\nThe failed code is still in the work tree; fix it or call kernel.fs.revert().`
+  if (!stage.isConnected) { // there is nowhere left to start anything, so this page has to begin again
+    if (isNew) sessionStorage.setItem(UNDONE, notice)
+    return location.reload()
+  }
   toast(`“${step.from}” failed to start. Went back to “${step.to}”.`)
   return boot()
 }
@@ -361,6 +367,9 @@ async function start() {
       : 'The last test start never finished: the changed code froze the page, or the page was closed. It did not go live, and is still in the work tree. Look for an endless loop before you apply it again, or call kernel.fs.revert().'
     toast(`The last ${wasLeft === 'import' ? 'import' : 'change'} never finished its test, so it did not go live.`)
   }
+  const left = sessionStorage.getItem(UNDONE)
+  sessionStorage.removeItem(UNDONE)
+  if (left) { notice = left; undone = true }
   await boot()
   if (accounts.event?.kind === 'new') welcome()
   else if (accounts.event?.kind === 'error') signInPanel(accounts, accounts.event.message)

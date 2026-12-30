@@ -490,3 +490,12 @@ test('a version applied by hand that is taken back is not said to be live', asyn
   assert.equal(await agentIn(page).locator('#log').getByText('and went live').count(), 0)
   assert.doesNotMatch(await page.title(), /went live|Passed the test/)
 })
+for (const [what, code] of [['the page around it', "parent.document.body.innerHTML = ''"], ['itself', "location.href = 'about:blank'"]]) {
+  test(`a new version that removes ${what} is taken back, and the model is told`, async () => {
+    const seen = await wish([step(`await fs.edit('app/main.js', '\\nkernel.ready()\\n', \`\\nkernel.ready()\\nif (real) setTimeout(() => { ${code} }, 150)\\n\`)\nawait apply('Gone')`), { text: '<p>I see.</p>' }], () => undefined)
+    assert.ok(seen.results.some(text => /"Gone" failed to start and was rolled back to "Original"/.test(text)), seen.results.slice(1).join('\n---\n'))
+    assert.ok(!isApplied(seen))
+    await page.locator('#history').click()
+    assert.equal(await page.locator('dialog li', { hasText: '(current)' }).locator('b').textContent(), 'Original')
+  })
+}
