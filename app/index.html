@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="host.css">
 <nav>
   <strong>szczja</strong> <span id="mode"></span>
+  <button id="account" hidden>Use your key</button>
   <button id="talk" disabled>Talk</button>
   <span id="call" hidden><button id="speak">Speak</button> <button id="hang">Hang up</button></span>
   <button id="versions" disabled>Versions</button>
@@ -14,6 +15,17 @@
 </nav>
 <div id="stage"></div>
 <dialog id="ask"><p></p><form method="dialog"><button value="no" autofocus></button> <button value="yes"></button></form></dialog>
+<dialog id="key">
+  <h2>Use your OpenAI key</h2>
+  <p>With a key of yours the agents use real models, and OpenAI bills you for it. Calls and pictures cost the most, so set a limit there.</p>
+  <p>The key is kept by this browser and sent to OpenAI alone. The agents, and the interface they can change, never get it.</p>
+  <form>
+    <p><input id="secret" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" aria-label="OpenAI key" required></p>
+    <p><label><input id="remember" type="checkbox"> Remember it in this browser. Otherwise it is gone once this tab is closed.</label></p>
+    <p role="alert"></p>
+    <button type="button" value="close">Not now</button> <button type="button" value="forget" hidden>Forget my key</button> <button>Use it</button>
+  </form>
+</dialog>
 <dialog id="history"><h2>Versions</h2><ol></ol><form method="dialog"><button>Close</button></form></dialog>
 <script type="module" src="host.js"></script>
 </html>

@@ -6,7 +6,7 @@ import { serveInterface } from '../src/app/port.js'
 import { PortPlayer } from '../src/host/browser-audio.js'
 import { browserStore } from '../src/host/browser-store.js'
 import { connect } from '../src/host/rpc.js'
-import { approval, authorized, memoryStore, openai, openRuntime, Player } from '../src/index.js'
+import { approval, authorized, bearer, memoryStore, openai, openRuntime, Player } from '../src/index.js'
 import { sound } from '../src/providers/scripted-call.js'
 import { crew, demo } from './crew.js'
 
@@ -20,6 +20,10 @@ let quiet = 0
 let silent = 0
 const shown = new Map()
 
+const OPENAI = 'https://api.openai.com'
+/** The user's own key, at an address that is ours. It goes to OpenAI and nowhere else. */
+const direct = key => authorized(fetch.bind(globalThis), OPENAI, bearer(key))
+/** What the companion lends, which has the key. */
 const live = token => openai({
   fetch: authorized(fetch.bind(globalThis), location.origin, { 'x-rig-token': token }),
   base: `${location.origin}/x/openai/v1/`, limit: 'max_completion_tokens',
@@ -27,9 +31,15 @@ const live = token => openai({
 
 // An interface has a port of its own and never this one, so it can neither answer a question here nor ask for a call.
 const page = connect(globalThis, {
-  async start({ token, database }) {
+  /** Throws if OpenAI does not know the key. One that may not list models can still be good for the rest. */
+  async check({ key }) {
+    let answer
+    try { answer = await direct(key)(`${OPENAI}/v1/models`) } catch { throw new Error('OpenAI could not be reached, or that is no key.') }
+    if (answer.status === 401) throw new Error('OpenAI does not know that key.')
+  },
+  async start({ token, key, database }) {
     const store = database ? await browserStore(database) : memoryStore()
-    const { models, tools, plugins, setup } = crew(token ? live(token) : demo(), !token)
+    const { models, tools, plugins, setup } = crew(token ? live(token) : key ? openai({ fetch: direct(key) }) : demo(), !token && !key)
     const ask = (name, value, signal) => page.call(name, value, { signal })
     runtime = await openRuntime({
       store, models, tools: [...tools, ...interfaceTools],

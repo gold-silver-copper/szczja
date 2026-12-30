@@ -67,6 +67,7 @@ jobs:
         run: |
           mkdir _site
           cp -R app src _site/
+          echo '<!doctype html><meta charset="utf-8"><title>szczja</title><meta http-equiv="refresh" content="0; url=app/index.html"><a href="app/index.html">szczja</a>' > _site/index.html
       - uses: actions/upload-pages-artifact@v5
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.has_pages
         with:
@@ -101,10 +102,10 @@ jobs:
             page.on('pageerror', error => { throw error })
             page.on('request', request => {
               const url = request.url()
-              if (/^https?:/.test(url) && !url.startsWith('https://mogy.la/szczja/')) throw Error(url)
+              if (/^https?:/.test(url) && !url.startsWith('https://szczja.mogy.la/')) throw Error(url)
             })
-            await page.goto('https://mogy.la/szczja/app/index.html')
-            await page.getByText('(simulated: no model is used, and nothing is kept)').waitFor()
+            await page.goto('https://szczja.mogy.la/app/index.html')
+            await page.getByText('(simulated: no model is used)').waitFor()
             const live = page.frameLocator('#stage iframe:not(.waiting)')
             await live.locator('textarea').fill('Paint the fox')
             await live.locator('textarea').press('Enter')
