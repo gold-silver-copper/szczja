@@ -80,8 +80,9 @@ try {
     tall.dispatchEvent(new Event('load'))
     const follows = gap() < 80
     await new Promise(resolve => setTimeout(resolve, 100))
+    const told = new Promise(resolve => main.addEventListener('scroll', () => { if (main.scrollTop === 100) resolve() }))
     main.scrollTop = 100
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await told // a busy browser takes its time
     tall.dispatchEvent(new Event('load'))
     const stays = main.scrollTop === 100
     main.scrollTop = main.scrollHeight

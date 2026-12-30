@@ -82,6 +82,7 @@ async function start() {
   // Made-up answers never join a real conversation. At an address that is not ours nothing is kept at all: whatever
   // else is there could read it.
   const isReal = Boolean(token ?? key ?? router)
+  $('talk').hidden = isReal && !token && !key // a call needs OpenAI
   // Free models may keep what they read, so they get a conversation of their own and none of the other.
   const database = router ? 'szczja-free' : isReal ? 'szczja' : isCompanion || isOurs ? 'szczja-simulated' : null
   $('mode').textContent = isReal ? router ? '(free models)' : '' : `(simulated: no model is used${database ? '' : ', and nothing is kept'})`
@@ -106,7 +107,6 @@ async function start() {
   disorder.settled()
   say([notice, supervisor.notice, recalled.length && `Not sent before the restart: ${recalled.join(' / ')}`].filter(Boolean).join(' '))
 
-  $('talk').hidden = isReal && !token && !key // a call needs OpenAI
   $('talk').onclick = () => { $('talk').disabled = true; talk().catch(error => say(error.message)).finally(() => { $('talk').disabled = false }) }
   $('speak').onclick = () => agents.tell('speak')
   $('hang').onclick = () => agents.tell('hang')
