@@ -34,7 +34,7 @@ export const CUT_OFF = 'cut-off'
 const cutOff = () => failure({ code: CUT_OFF, message: 'The reply was cut off before it finished. Ask for it in smaller steps.' })
 
 /** The arguments of a tool call, or nothing if they are not whole or no object. */
-export const parseArgs = args => { try { return Object(JSON.parse(args || '{}')) } catch { return {} } }
+export const parseArgs = args => { try { const value = JSON.parse(args || '{}'); return value && typeof value === 'object' && !Array.isArray(value) ? value : {} } catch { return {} } }
 
 /** Yields `{ thinking }`, `{ text }` and `{ code }` (a piece of a tool call) as they come, then `{ message }` once, when the reply is complete. */
 export async function* stream({ llm, model, effort, system, tools, transcript, signal, onWait }) {

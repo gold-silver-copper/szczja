@@ -7,22 +7,35 @@ const AsyncFunction = (async () => {}).constructor
 /** Models put a fence round their code although nobody asked. */
 const unfenced = code => /^\s*```\w*\n([^]*?)\n?```\s*$/.exec(code)?.[1] ?? code
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
 /**
- * Runs what the code asks of its files one after the other, also if it does not wait for it. `rest` resolves
- * once all of it is over, and rejects with the first failure that the code did not see.
+ * Runs what a step asks of its files one after the other, also if the code does not wait for it. `rest` resolves once
+ * all of it is over, and rejects with what failed meanwhile and nobody caught.
  */
 function inOrder() {
   let last = Promise.resolve()
-  let missed = null
-  const wrap = work => (...given) => {
-    let isSeen = false
-    const run = last.then(() => work(...given))
-    last = run.catch(error => { if (!isSeen) missed ??= error })
-    // `await` calls the `then` of a thing that is no promise, and so tells that someone waits.
-    const seen = name => (...given) => { isSeen = true; return run[name](...given) }
-    return { then: seen('then'), catch: seen('catch'), finally: seen('finally') }
+  const missed = new Map()
+  const failed = ({ promise, reason }) => { missed.set(promise, reason) }
+  const caught = ({ promise }) => { missed.delete(promise) }
+  addEventListener('unhandledrejection', failed)
+  addEventListener('rejectionhandled', caught)
+  return {
+    wrap: work => (...given) => {
+      const run = last.then(() => work(...given))
+      last = run.then(() => {}, () => {})
+      return run.then(value => value) // a promise of its own, so that one nobody waits for is noticed
+    },
+    async rest() {
+      try {
+        for (let now; now !== last;) { await (now = last); await sleep(20) } // code that goes on may ask for more
+        for (const reason of missed.values()) throw reason
+      } finally {
+        removeEventListener('unhandledrejection', failed)
+        removeEventListener('rejectionhandled', caught)
+      }
+    },
   }
-  return { wrap, async rest() { for (let now; now !== last;) await (now = last); if (missed) throw missed } }
 }
 
 function print(value) {
@@ -44,54 +57,45 @@ Return only what you need: files can be long. Look, change, check and apply in s
     type: 'object', additionalProperties: false, required: ['note', 'code'],
     properties: { note: { type: 'string', description: 'What this step does, in a few words' }, code: { type: 'string' } },
   },
-  /** `hasFailed` says that an earlier step of the same reply went wrong. */
-  async run({ code }, { kernel, show, signal, hasFailed }) {
+  /** `refuse` is why nothing may be applied now, if so. A result says whether it `touched` the draft. */
+  async run({ code }, { kernel, show, signal, refuse }) {
     if (typeof code !== 'string' || !code.trim()) return { text: 'There was no code, so nothing ran. Send { "note": "what this does", "code": "the JavaScript" }.', error: true }
     const lines = []
     let after // what puts the applied draft in place of this page, once the step is over
     let applied = ''
-    let isOver = false
-    let draft // whether this step left the draft changed, or undefined if it did not touch it
+    let touched = false
     const { wrap, rest } = inOrder()
-    const changing = (work, left = true) => wrap(async (...given) => {
+    const changing = work => wrap(async (...given) => {
       signal?.throwIfAborted() // code cannot be stopped, but what it still does to the files can
-      if (isOver) throw new Error('This step is over')
       const value = await work(...given)
-      draft = left
+      touched = true
       after = undefined // what was tested is not what is there now
       return value
     })
-    const fs = {
-      list: wrap(kernel.fs.list), read: wrap(kernel.fs.read), changed: wrap(kernel.fs.changed),
-      write: changing(kernel.fs.write), remove: changing(kernel.fs.remove), revert: changing(kernel.fs.revert, false), edit: changing(kernel.fs.edit),
-    }
+    const { list, read, changed, write, edit, remove, revert } = kernel.fs
+    const fs = { list: wrap(list), read: wrap(read), changed: wrap(changed), write: changing(write), edit: changing(edit), remove: changing(remove), revert: changing(revert) }
     const apply = wrap(async note => {
-      if (hasFailed) throw new Error('An earlier step of this reply failed, so nothing was applied. Read what went wrong, mend it, and then call apply.')
-      const changed = await kernel.fs.changed()
-      if (!changed.length) throw new Error('Nothing has changed, so there is nothing to apply.')
+      if (refuse) throw new Error(`${refuse} Nothing was applied.`)
+      const names = await changed()
+      if (!names.length) throw new Error('Nothing has changed, so there is nothing to apply.')
       const problem = await kernel.check()
       if (problem) throw new Error(`Rejected. The running version is untouched. The test said:\n${problem}`)
       after = () => kernel.commit(note)
-      applied = `Passed the test and went live. Changed: ${changed.join(', ')}`
+      applied = `Passed the test and went live. Changed: ${names.join(', ')}`
     })
     const log = (...parts) => lines.push(parts.map(print).join(' '))
     const quiet = { ...console, log, info: log, warn: log, error: log, debug: log }
     let error = false
+    const fail = problem => { signal?.throwIfAborted(); error = true; after = undefined; lines.push(print(problem)) }
     try {
       const value = await new Promise((resolve, reject) => {
         setTimeout(reject, MOST_MS, new Error(`Still running after ${MOST_MS / 1000} seconds`))
         signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
-        new AsyncFunction('fs', 'apply', 'show', 'kernel', 'console', unfenced(code))(fs, apply, show, kernel, quiet).then(async value => { await rest(); return value }).then(resolve, reject)
+        new AsyncFunction('fs', 'apply', 'show', 'kernel', 'console', unfenced(code))(fs, apply, show, kernel, quiet).then(resolve, reject)
       })
       if (value !== undefined) lines.push(print(value))
-    } catch (problem) {
-      signal?.throwIfAborted()
-      error = true
-      after = undefined
-      lines.push(print(problem))
-    } finally { isOver = true }
-    if (after) { draft = false; lines.push(applied) }
-    const text = clip(lines.join('\n')) || 'Done. Nothing was returned.'
-    return { text: draft ? `${text}\nThis is only in your draft. The user sees nothing of it until you call await apply(note).` : text, error, after, draft }
+    } catch (problem) { fail(problem) } finally { await rest().catch(fail) }
+    const ends = [clip(lines.join('\n')), after ? applied : touched && (await changed()).length ? 'What you changed is in your draft. The user sees nothing of it until you call await apply(note).' : '']
+    return { text: ends.filter(Boolean).join('\n') || 'Done. Nothing was returned.', error, after, touched }
   },
 }

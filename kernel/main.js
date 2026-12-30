@@ -72,9 +72,9 @@ function api(frame) {
         await store.updateWork(tree => {
           const text = tree.get(name)
           if (text === undefined) throw new Error(`No such file: ${path}`)
-          if (typeof next !== 'string') throw new Error('Files hold text. edit(path, old, new) needs both.')
+          if (typeof before !== 'string' || typeof next !== 'string') throw new Error('fs.edit(path, old, new) needs two texts.')
           const count = before ? text.split(before).length - 1 : 0
-          const near = !count && before?.trim() && nearly(text, before)
+          const near = !count && before.trim() && nearly(text, before)
           if (count !== 1) throw new Error(`That text occurs ${count} times in ${path}, not once. Nothing was changed.${near ? ` It differs only in its white space from this, which you can copy:\n${near}` : ''}`)
           tree.set(name, text.replace(before, () => next))
         })

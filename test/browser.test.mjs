@@ -95,7 +95,7 @@ for (const [what, [path, content, expected]] of Object.entries(breakages)) {
     server.mock.script = [{ calls: [write(path, content), apply('Oops')] }, { text: 'It was rejected.' }]
     await say('break yourself')
     await agent().getByText('It was rejected.').waitFor()
-    const answer = last(last(server.mock.requests).messages).content
+    const answer = last(last(server.mock.requests).messages.filter(({ role }) => role === 'tool')).content
     assert.match(answer, /Rejected/)
     assert.match(answer, expected)
     await page.reload()

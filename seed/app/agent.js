@@ -10,7 +10,7 @@ export function repair(transcript) {
 
 /**
  * Runs until the model stops calling tools. `chat` is `{ transcript, queue, resume }`
- * and is saved as it grows. A tool may return `{ text, after }`: `after` replaces
+ * and is saved as it grows, with `drafted` if its last changes to the draft may not be live. A tool may return `{ text, after }`: `after` replaces
  * this page, so everything is saved first and the next page resumes the chat.
  */
 export async function run({ chat, llm, model, effort, window = WINDOW, system, tools, context, signal, save, on, maxTurns = 60 }) {
@@ -28,8 +28,6 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
     return done
   }
   let refused = false // the last request was too long
-  let draft = false // a step changed the draft, and nothing was applied since
-  let reminded = false
   let wasCutOff = false
 
   for (let turn = 0; turn < maxTurns; turn++) {
@@ -60,19 +58,20 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
       if (partial) await add({ role: 'assistant', text: partial, calls: [], stopped: true })
       if (error.code === CUT_OFF && !wasCutOff) {
         wasCutOff = true
-        await add({ role: 'user', text: '[kernel] Your reply was too long and was cut off. None of its steps ran. Go on in smaller ones.' })
+        await add({ role: 'user', text: '[kernel] Your reply was cut off before it was complete, so none of its steps ran. Go on in smaller ones.' })
         continue
       }
       throw error
     }
     refused = false
     if (thought.trim()) message.thought = { text: thought.trim(), ms: Math.round(thoughtFor || performance.now() - began) }
-    await add(message)
+    if (message.text.trim() || message.calls.length) await add(message) // providers refuse an empty one
     if (!message.calls.length) {
       if (chat.queue.length) continue
-      if (!draft || reminded) return
-      reminded = true
-      await add({ role: 'user', text: '[kernel] You changed your draft and did not apply it, so the user still sees the old page. Call await apply(note) now, or await fs.revert() if you do not want the change.' })
+      const left = chat.drafted ? await context.kernel.fs.changed() : []
+      chat.drafted = false // it is told once
+      if (!left.length) return save()
+      await add({ role: 'user', text: `[kernel] What you changed is only in your draft (${left.join(', ')}), and the user still sees the old page. If they want it now, call await apply(note). If they wanted to wait, or it cannot be done, say plainly that it is not live.` })
       continue
     }
 
@@ -86,26 +85,28 @@ export async function run({ chat, llm, model, effort, window = WINDOW, system, t
         on.running?.(call.id)
         on.state?.('working', call.name)
         const started = performance.now()
-        const result = await runTool(tools, call, { ...context, signal, hasFailed })
+        const result = await runTool(tools, call, { ...context, signal, refuse: hasFailed && 'An earlier step of this reply failed. Read what went wrong and mend it, then call apply.' })
         entry.text = result.text
         entry.ms = Math.round(performance.now() - started)
         if (result.error) entry.error = hasFailed = true
         after = result.after ?? null
-        draft = result.draft ?? draft
+        if (result.touched) chat.drafted = true
       }
       await add(entry)
     }
     if (after) {
       signal?.throwIfAborted()
       chat.resume = true
+      chat.drafted = false
       await save()
       try { return await after() } catch (error) {
         chat.resume = false
+        chat.drafted = true
         await add({ role: 'user', text: `[kernel] The new version did not go live: ${error.message}` })
       }
     }
   }
-  throw new Error(`Stopped after ${maxTurns} steps. ${draft ? 'What it changed is only in its draft and not on this page. ' : ''}Send a message to continue.`)
+  throw new Error(`Stopped after ${maxTurns} steps. Send a message to continue.`)
 }
 
 async function runTool(tools, { name, args }, context) {
@@ -113,6 +114,5 @@ async function runTool(tools, { name, args }, context) {
   if (!tool) return { text: `There is no tool called ${name}`, error: true }
   let given
   try { given = JSON.parse(args || '{}') } catch { return { text: 'The arguments were not whole JSON. Send the call again.', error: true } }
-  if (!given || typeof given !== 'object') return { text: 'The arguments were no object. Send the call again.', error: true }
-  return tool.run(given, context)
+  return tool.run(Object(given), context)
 }

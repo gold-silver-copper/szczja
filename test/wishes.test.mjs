@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { after, afterEach, before, beforeEach, test } from 'node:test'
 import playwright from 'playwright'
-import { agentIn, connectTo, serve } from './server.mjs'
+import { agentIn, atRest, connectTo, serve } from './server.mjs'
 
 const WISHES = JSON.parse(await readFile(new URL('./fixtures/wishes.json', import.meta.url), 'utf8'))
 const name = process.env.BROWSER ?? 'chromium'
@@ -54,7 +54,7 @@ for (const [number, { calls, answer }] of Object.entries(WISHES)) for (const [sl
     await connectTo(server.origin, page)
     await agent().locator('#input').fill('A wish')
     await agent().getByRole('button', { name: 'Send' }).click()
-    await page.waitForFunction(() => document.title === 'A wish - szczja')
+    await atRest(page, server.mock, 'A wish - szczja')
     await cameTrue()
   })
 }

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { after, afterEach, before, beforeEach, test } from 'node:test'
 import playwright from 'playwright'
-import { agentIn, connectTo, serve } from './server.mjs'
+import { agentIn, atRest, connectTo, serve } from './server.mjs'
 
 const name = process.env.BROWSER ?? 'chromium'
 const RED = 'rgb(1, 2, 3)'
@@ -28,7 +28,7 @@ async function wish(first, repair, { again = false } = {}) {
   if (!again) await connectTo(server.origin, page)
   await agentIn(page).locator('#input').fill('Make it red')
   await agentIn(page).getByRole('button', { name: 'Send' }).click()
-  await page.waitForFunction(() => document.title === 'Make it red - szczja', null, { timeout: 40000 })
+  await atRest(page, server.mock, 'Make it red - szczja')
   const isRed = await agentIn(page).locator('body').evaluate((body, red) => getComputedStyle(body).backgroundColor === red, RED)
   return { isRed, requests: server.mock.requests.length, results: server.mock.requests.at(-1).messages.filter(({ role }) => role !== 'assistant').map(({ content }) => content) }
 }
@@ -38,8 +38,8 @@ const appliesIfTold = said => /\bapply\b/.test(said) && !/went live/.test(said) 
 
 test('it lands when the model makes no slip', () => lands([step(`${EDIT}\nawait apply('Red')`)], () => undefined))
 test('the model changes its draft, does not apply it and says that it is done', () => lands([step(EDIT), { text: '<p>Your page is red now.</p>' }], appliesIfTold))
-test('the model does not wait for apply', () => lands([step(`${EDIT}\napply('Red')`)], appliesIfTold))
-test('the model waits for nothing', () => lands([step(`${EDIT.replace('await ', '')}\napply('Red')`)], appliesIfTold))
+test('the model does not wait for apply', () => lands([step(`${EDIT}\napply('Red')`)], () => undefined))
+test('the model waits for nothing', () => lands([step(`${EDIT.replace('await ', '')}\napply('Red')`)], () => undefined))
 test('the model does something after apply in the same step', () => lands([step(`${EDIT}\nawait apply('Red')\nreturn 'done'`)], () => undefined))
 test('the model fences its code', () => lands([step('```js\n' + `${EDIT}\nawait apply('Red')` + '\n```')], () => undefined))
 test('the model gets the white space of an edit wrong', () => lands([step(EDIT.replace("'* { box-sizing: border-box; }'", "'* {  box-sizing: border-box;  }'") + "\nawait apply('Red')")], said => /\* \{ box-sizing: border-box; \}/.test(said) ? step(`${EDIT}\nawait apply('Red')`) : undefined))
@@ -60,7 +60,7 @@ test('the model changes something after it applied', () => lands([step(`${EDIT.r
 test('the reply is cut off', () => lands([{ ...step(`${EDIT}\nawait apply('Red')`), finish: 'length' }], said => /cut off/.test(said) ? step(`${EDIT}\nawait apply('Red')`) : undefined))
 for (const [what, args] of Object.entries({ null: 'null', 'an empty object': '{}', 'a text': '"await apply()"', 'broken JSON': '{"code": "' })) {
   test(`the arguments are ${what}`, async () => {
-    await lands([{ calls: [['js', args]] }], said => /nothing ran|no object|not whole JSON/i.test(said) ? step(`${EDIT}\nawait apply('Red')`) : undefined)
+    await lands([{ calls: [['js', args]] }], said => /nothing ran|not whole JSON/i.test(said) ? step(`${EDIT}\nawait apply('Red')`) : undefined)
     await page.reload()
     await agentIn(page).getByRole('heading', { name: 'Make it red' }).waitFor() // the chat can still be shown
   })
@@ -68,7 +68,7 @@ for (const [what, args] of Object.entries({ null: 'null', 'an empty object': '{}
 test('what an earlier chat left in the draft is not published by the next one unseen', async () => {
   await wish([step("await fs.write('app/left.js', '}{')"), { text: '<p>Hm.</p>' }, { text: '<p>I leave it.</p>' }], () => undefined)
   await lands([step(`await fs.revert()\n${EDIT}\nawait apply('Red')`)], () => undefined, { again: true })
-  assert.match(server.mock.requests.at(-2).messages[0].content, /from before that never went live: app\/left\.js/)
+  assert.match(server.mock.requests.at(-2).messages[0].content, /changes that are not live: app\/left\.js/)
 })
 test('what is stopped changes nothing any more', async () => {
   server.mock.think = () => step(`await new Promise(resolve => setTimeout(resolve, 1500))\n${EDIT}`)
@@ -129,4 +129,35 @@ test('a tab that opens during a test takes it for no freeze', async () => {
 test('a new version that breaks right after its start is taken back, and the model is told', async () => {
   const seen = await wish([step(`await fs.edit('app/main.js', '\\nkernel.ready()\\n', '\\nkernel.ready()\\nif (real) throw new Error("broken once seen")\\n')\nawait apply('Sneaky')`), { text: '<p>I see.</p>' }], () => undefined)
   assert.ok(seen.results.some(text => /rolled back to "Original"[^]*broken once seen/.test(text)), seen.results.join('\n---\n'))
+})
+
+// --- what a careful model wants, and code that is right although it looks unusual
+
+const draftOf = async () => (await kernelOf(page)).evaluate(kernel => kernel.fs.changed())
+test('a draft that is to wait is neither published nor lost', async () => {
+  const seen = await wish([step(EDIT), { text: '<p>It is ready. Shall I apply it?</p>' }, { text: '<p>It is not live yet.</p>' }], () => undefined)
+  assert.ok(!seen.isRed)
+  assert.match(seen.results.at(-1), /If they wanted to wait/)
+  assert.deepEqual(await draftOf(), ['app/style.css'])
+  assert.equal(seen.requests, 3, 'it was told more than once')
+})
+test('a function that nobody waits for is run to its end', () => lands([step(`async function main() {\n  await fs.read('app/style.css')\n  ${EDIT}\n  await fs.write('app/more.js', '// more')\n  await apply('Red')\n}\nmain()`)], () => undefined))
+test('a failure that is caught later is none', () => lands([step(`const old = fs.read('app/none.js')\nawait fs.read('app/style.css')\ntry { await old } catch {}\n${EDIT}\nawait apply('Red')`)], () => undefined))
+test('an apply that hangs on an edit that fails is told as a failure', async () => {
+  const seen = await wish([step("fs.edit('app/style.css', 'nowhere to be found', 'x').then(() => apply('x'))"), { text: '<p>Hm.</p>' }], () => undefined)
+  assert.match(seen.results.at(-1), /occurs 0 times/)
+})
+test('what was still being written when the code failed is told', async () => {
+  const seen = await wish([step("fs.write('app/x.js', '// x')\nJSON.parse('{')"), { text: '<p>Hm.</p>' }, { text: '<p>Not live.</p>' }], () => undefined)
+  assert.ok(seen.results.some(text => /JSON[^]*only|in your draft/.test(text)))
+  assert.deepEqual(await draftOf(), ['app/x.js'])
+})
+test('a draft that is the page again is no draft', async () => {
+  const seen = await wish([step(`${EDIT}\nawait kernel.fs.revert()`), { text: '<p>I leave it.</p>' }], () => undefined)
+  assert.equal(seen.requests, 2)
+})
+test('an empty reply is not kept', async () => {
+  const seen = await wish([step(EDIT), { text: '' }], appliesIfTold)
+  assert.ok(seen.isRed)
+  assert.ok(server.mock.requests.at(-1).messages.every(({ role, content, tool_calls }) => role !== 'assistant' || content || tool_calls))
 })

@@ -144,10 +144,10 @@ async function go() {
 /** "! code" runs JavaScript yourself. The model sees it with your next message. */
 async function runMine(source) {
   const code = /^(return|const|let|for|if|throw)\b|;|\n/.test(source) ? source : `return (${source}\n)`
-  const { text, after } = await js.run({ code }, { kernel, show })
+  const { text, after } = await js.run({ code }, { kernel, show, refuse: running && 'The agent is at work. Apply once it is done.' })
   if (running) chat.queue.push(`! ${source}\n${text}`) // never between a step and its result
   else await record(`! ${source}\n${text}`)
-  await after?.()
+  try { await after?.() } catch (error) { note(error.message, 'error') }
 }
 
 async function submit(text) {
@@ -186,7 +186,7 @@ $('composer').onsubmit = event => {
 input.onkeydown = event => {
   if (event.isComposing) return
   if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('composer').requestSubmit() }
-  if (event.key === 'ArrowUp' && !input.value) { event.preventDefault(); input.value = chat.transcript.findLast(({ role }) => role === 'user')?.text ?? '' }
+  if (event.key === 'ArrowUp' && !input.value) { event.preventDefault(); input.value = chat.transcript.findLast(({ role, text }) => role === 'user' && !text.startsWith('[kernel] '))?.text ?? '' }
 }
 $('stop').onclick = stop
 addEventListener('keydown', event => { if (event.key === 'Escape' && !event.isComposing) stop() })

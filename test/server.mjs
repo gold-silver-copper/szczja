@@ -34,6 +34,15 @@ export async function serve({ hurry = false } = {}) {
 /** The running agent: the only frame that is not waiting. */
 export const agentIn = page => page.frameLocator('#stage iframe:not(.waiting)')
 
+/** Resolves once the agent is at rest: no dot in the title, and nothing asked of the model for a moment. */
+export async function atRest(page, mock, title) {
+  for (let calm = 0, seen = -1; calm < 6; await new Promise(resolve => setTimeout(resolve, 100))) {
+    const isCalm = seen === mock.requests.length && await page.title().catch(() => '') === title
+    calm = isCalm ? calm + 1 : 0
+    seen = mock.requests.length
+  }
+}
+
 /** Signs the page in to the scripted model. */
 export async function connectTo(origin, page) {
   await page.locator('#account:enabled').click()
