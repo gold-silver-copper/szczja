@@ -220,7 +220,7 @@ test('chats are pages: links, titles and the back button work', async () => {
   server.mock.script = [{ text: '<p>First answer.</p>' }, { text: '<p>Second answer.</p>' }]
   await say('one')
   await agent().getByText('First answer.').waitFor()
-  assert.equal(await page.title(), 'one - szczja')
+  await page.waitForFunction(() => document.title === 'one - szczja') // it has a dot until the work is over
   await page.getByRole('link', { name: 'szczja' }).click()
   await agent().getByRole('link', { name: 'one' }).waitFor()
   await page.screenshot({ path: `shots/${name}-home.png` })
